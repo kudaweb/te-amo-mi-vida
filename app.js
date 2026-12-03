@@ -781,12 +781,22 @@
   function cleanupExtractor(el) {
     if (!el) return;
     try {
+      el.pause();
       el.removeAttribute('src');
       el.load();
     } catch (_) {}
     if (el.parentNode) {
       el.parentNode.removeChild(el);
     }
+  }
+
+  function releaseVideoElement(mediaEl) {
+    if (!mediaEl) return;
+    try {
+      mediaEl.pause();
+      mediaEl.removeAttribute('src');
+      mediaEl.load();
+    } catch (_) {}
   }
 
   function isCanvasBlack(c) {
@@ -1014,7 +1024,20 @@
       lastRenderKey = renderKey;
       return true;
     }
-    return renderMediaAscii(fallbackMedia, null, 0, force, light);
+    if (fallbackMedia && fallbackMedia.readyState >= 2) {
+      return renderMediaAscii(fallbackMedia, null, 0, force, light);
+    }
+    // Si aún está cargando el respaldo de video en móvil, limpia el lienzo para no congelar la escena anterior
+    const { cols, rows, viewW, viewH, fontSize, offsetX, offsetY, cellW, cellH } = layout;
+    if (cols > 0 && rows > 0) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, viewW, viewH);
+      const pulse = 0.4 + 0.4 * Math.sin(nowMs * 0.006);
+      ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+      ctx.fillStyle = getCachedRgb((255 * pulse) | 0, (160 * pulse) | 0, (185 * pulse) | 0);
+      ctx.fillText('···', (offsetX + cols * cellW * 0.48) | 0, (offsetY + rows * cellH * 0.5) | 0);
+    }
+    return false;
   }
 
   function renderHeartLoop(nowMs, force, brightness) {
@@ -3599,6 +3622,8 @@
 
     updateLayout('bouquet');
     if (!bouquetFrameCache.ready && (!keepPlaying || bouquetVideo.paused)) {
+      if (IS_MOBILE_VIEW) releaseVideoElement(heartVideo);
+      if (!bouquetVideo.src && blobSrcMap['bouquet-loop.mp4']) bouquetVideo.src = blobSrcMap['bouquet-loop.mp4'];
       if (bouquetVideo.readyState === 0) bouquetVideo.load();
       if (!keepPlaying) {
         bouquetVideo.currentTime = 0;
@@ -3640,6 +3665,8 @@
 
     updateLayout('panda');
     if (!pandaFrameCache.ready && (!keepPlaying || pandaVideo.paused)) {
+      if (IS_MOBILE_VIEW) releaseVideoElement(bouquetVideo);
+      if (!pandaVideo.src && blobSrcMap['panda-loop.mp4']) pandaVideo.src = blobSrcMap['panda-loop.mp4'];
       if (pandaVideo.readyState === 0) pandaVideo.load();
       if (!keepPlaying) {
         pandaVideo.currentTime = 0;
@@ -4837,12 +4864,12 @@
         await extractCachePromise(startHeartFrameExtraction, 'heart');
         await extractCachePromise(startBouquetFrameExtraction, 'bouquet');
         await extractCachePromise(startPandaFrameExtraction, 'panda');
-        // Precarga de respaldo después de extraer los cachés secuencialmente en móvil
-        envelopeOpenVideo.load();
-        envelopeSlideVideo.load();
-        heartVideo.load();
-        bouquetVideo.load();
-        pandaVideo.load();
+        // Solo precarga respaldo de <video> si algún caché en RAM no quedó listo (evita saturar MediaCodec en Android)
+        if (!frameCaches.open.ready) envelopeOpenVideo.load();
+        if (!frameCaches.slide.ready) envelopeSlideVideo.load();
+        if (!heartFrameCache.ready) heartVideo.load();
+        if (!bouquetFrameCache.ready) bouquetVideo.load();
+        if (!pandaFrameCache.ready) pandaVideo.load();
       } else {
         await Promise.all([
           videoReady,
