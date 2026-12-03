@@ -33,8 +33,8 @@
   const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
 
   const SCRUB_FRAME_COUNT = IS_MOBILE_MEDIA ? 42 : 72;
-  const SCRUB_TEX_W = 200;
-  const SCRUB_TEX_H = 202;
+  const SCRUB_TEX_W = IS_MOBILE_MEDIA ? 144 : 200;
+  const SCRUB_TEX_H = IS_MOBILE_MEDIA ? 146 : 202;
 
   const loadFill = document.getElementById('load-fill');
   const stage = document.getElementById('stage');
@@ -149,8 +149,8 @@
   }
 
   const LOOP_FRAME_COUNT = IS_MOBILE_MEDIA ? 42 : 72;
-  const LOOP_TEX_W = 240;
-  const LOOP_TEX_H = 135;
+  const LOOP_TEX_W = IS_MOBILE_MEDIA ? 160 : 240;
+  const LOOP_TEX_H = IS_MOBILE_MEDIA ? 90 : 135;
   const loopFrameCache = createFrameCache(5950);
   let loopStartWallMs = 0;
 
@@ -174,7 +174,8 @@
   const warmedFontKeys = new Set();
   function warmFontRange(minFs, maxFs, chars) {
     const sample = chars || ' .,:;-=+*#%@/|\\';
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
+    const step = IS_MOBILE_VIEW ? 1 : 0.5;
+    for (let fs = minFs; fs <= maxFs + 0.01; fs += step) {
       const k = `${fs.toFixed(1)}|${sample.length}`;
       if (warmedFontKeys.has(k)) continue;
       warmedFontKeys.add(k);
@@ -183,22 +184,19 @@
     }
   }
 
+  function quantizeMorphFontSize(rawFontSize) {
+    return IS_MOBILE_VIEW ? Math.round(rawFontSize) : Math.round(rawFontSize * 2) * 0.5;
+  }
+
   function prewarmAllLayoutFonts() {
     const viewW = stage.clientWidth || Math.max(window.innerWidth, window.innerHeight) || 851;
     const viewH = stage.clientHeight || Math.min(window.innerWidth, window.innerHeight) || 393;
     const modes = ['roses', 'envelope', 'puzzle', 'heart', 'bouquet', 'panda', 'counter'];
-    let minFs = Infinity;
-    let maxFs = 0;
     for (let i = 0; i < modes.length; i++) {
       const cfg = getLayoutConfigForMode(modes[i], viewW, viewH);
       const fs = Math.round(cfg.fontSize * 10) / 10;
-      const halfFs = Math.round(fs * 2) * 0.5;
-      warmFontRange(halfFs, halfFs, ' .,:;-=+*#%@/|\\0123456789:');
-      if (halfFs < minFs) minFs = halfFs;
-      if (halfFs > maxFs) maxFs = halfFs;
-    }
-    if (Number.isFinite(minFs) && maxFs >= minFs) {
-      warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\0123456789:');
+      const qFs = quantizeMorphFontSize(fs);
+      warmFontRange(qFs, qFs, ' .,:;-=+*#%@/|\\0123456789:');
     }
   }
 
@@ -283,14 +281,17 @@
     return c;
   }
 
-  function loadImageAsset(img, src) {
+  function loadImageAsset(img, src, timeoutMs) {
     return new Promise((resolve) => {
       let settled = false;
+      let timer = null;
       const done = (ok) => {
         if (settled) return;
         settled = true;
+        window.clearTimeout(timer);
         resolve(ok);
       };
+      timer = window.setTimeout(() => done(false), timeoutMs || 8000);
       img.addEventListener('load', () => done(true), { once: true });
       img.addEventListener('error', () => done(false), { once: true });
       img.src = src;
@@ -556,9 +557,10 @@
   function getOptimalDpr(viewW, viewH) {
     const rawDpr = window.devicePixelRatio || 1;
     const area = Math.max(1, viewW * viewH);
-    const maxBudgetPixels = 2200000;
+    const maxBudgetPixels = IS_MOBILE_VIEW ? 1250000 : 2200000;
+    const maxDpr = IS_MOBILE_VIEW ? 1.75 : 2;
     const budgetDpr = Math.sqrt(maxBudgetPixels / area);
-    return Math.max(1, Math.min(2, rawDpr, budgetDpr));
+    return Math.max(1, Math.min(maxDpr, rawDpr, budgetDpr));
   }
 
   function isPortraitRotated() {
@@ -683,6 +685,7 @@
       colorB = new Uint8ClampedArray(total);
       charBuffer = new Array(total).fill(' ');
     }
+    clearActiveRunsCache();
     lastRenderKey = '';
     lastScrubDrawKey = '';
   }
@@ -787,21 +790,134 @@
     }
   }
 
-  function drawAsciiBuffers(targetLayout, bufR, bufG, bufB, bufChars, brightness) {
-    const { cols, rows, cellW, cellH, fontSize, offsetX, offsetY, viewW, viewH } = targetLayout;
+  // Caché de corridas ASCII ya fusionadas para la escena activa (0 getImageData / 0 Sobel tras el 1er ciclo)
+  let activeRunsCacheScope = '';
+  const activeRunsCache = new Map();
 
+  function clearActiveRunsCache() {
+    activeRunsCacheScope = '';
+    activeRunsCache.clear();
+  }
+
+  function ensureRunsScope(scopeKey) {
+    if (activeRunsCacheScope !== scopeKey) {
+      activeRunsCache.clear();
+      activeRunsCacheScope = scopeKey;
+    }
+  }
+
+  function buildAsciiRuns(targetLayout, bufR, bufG, bufB, bufChars) {
+    const { cols, rows, cellW, cellH, offsetX, offsetY } = targetLayout;
+    const RUN_TOLERANCE = targetLayout.mode === 'roses' || targetLayout.mode === 'bouquet' ? 16 : 10;
+    const runs = [];
+
+    for (let y = 0; y < rows; y++) {
+      const rowOffset = y * cols;
+      const py = (offsetY + y * cellH) | 0;
+
+      let runStart = -1;
+      let runKey = -1;
+      let runR = 0;
+      let runG = 0;
+      let runB = 0;
+      let runStr = '';
+
+      for (let x = 0; x < cols; x++) {
+        const idx = rowOffset + x;
+        const ch = bufChars[idx];
+
+        if (ch === ' ') {
+          if (runStr !== '') {
+            runs.push(runKey, (offsetX + runStart * cellW) | 0, py, runStr);
+            runStr = '';
+          }
+          continue;
+        }
+
+        const r = bufR[idx];
+        const g = bufG[idx];
+        const b = bufB[idx];
+
+        if (runStr !== '') {
+          const dr = r - runR;
+          const dg = g - runG;
+          const db = b - runB;
+          if (
+            dr >= -RUN_TOLERANCE && dr <= RUN_TOLERANCE &&
+            dg >= -RUN_TOLERANCE && dg <= RUN_TOLERANCE &&
+            db >= -RUN_TOLERANCE && db <= RUN_TOLERANCE
+          ) {
+            runStr += ch;
+            continue;
+          }
+          runs.push(runKey, (offsetX + runStart * cellW) | 0, py, runStr);
+        }
+
+        const key = getColorKey(r, g, b);
+        if (COLOR_LUT[key] === undefined) {
+          getCachedRgb(r, g, b);
+        }
+        runStart = x;
+        runKey = key;
+        runR = r;
+        runG = g;
+        runB = b;
+        runStr = ch;
+      }
+
+      if (runStr !== '') {
+        runs.push(runKey, (offsetX + runStart * cellW) | 0, py, runStr);
+      }
+    }
+    return runs;
+  }
+
+  function drawAsciiRuns(targetLayout, runs) {
+    const { fontSize, viewW, viewH } = targetLayout;
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, viewW, viewH);
-
-    const light = brightness === undefined ? 1 : clamp01(brightness);
-    if (light <= 0.008) return;
 
     ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
     ctx.textBaseline = 'top';
     ctx.textAlign = 'left';
 
     let lastKey = -1;
-    // Coalesce corridas de texto con tolerancia anclada al inicio (sin sangrado de bordes)
+    for (let i = 0; i < runs.length; i += 4) {
+      const key = runs[i];
+      if (key !== lastKey) {
+        ctx.fillStyle = COLOR_LUT[key];
+        lastKey = key;
+      }
+      ctx.fillText(runs[i + 3], runs[i + 1], runs[i + 2]);
+    }
+  }
+
+  function drawAsciiBuffers(targetLayout, bufR, bufG, bufB, bufChars, brightness, memoKey) {
+    const { cols, rows, cellW, cellH, fontSize, offsetX, offsetY, viewW, viewH } = targetLayout;
+    const light = brightness === undefined ? 1 : clamp01(brightness);
+    if (light <= 0.008) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, viewW, viewH);
+      return;
+    }
+
+    if (light >= 0.999) {
+      const runs = buildAsciiRuns(targetLayout, bufR, bufG, bufB, bufChars);
+      if (memoKey !== undefined) {
+        activeRunsCache.set(memoKey, runs);
+      }
+      drawAsciiRuns(targetLayout, runs);
+      return;
+    }
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, viewW, viewH);
+
+    ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+
+    let lastKey = -1;
     const RUN_TOLERANCE = targetLayout.mode === 'roses' || targetLayout.mode === 'bouquet' ? 16 : 10;
 
     for (let y = 0; y < rows; y++) {
@@ -831,9 +947,9 @@
           continue;
         }
 
-        const r = light >= 0.999 ? bufR[idx] : (bufR[idx] * light) | 0;
-        const g = light >= 0.999 ? bufG[idx] : (bufG[idx] * light) | 0;
-        const b = light >= 0.999 ? bufB[idx] : (bufB[idx] * light) | 0;
+        const r = (bufR[idx] * light) | 0;
+        const g = (bufG[idx] * light) | 0;
+        const b = (bufB[idx] * light) | 0;
 
         if (runStr !== '') {
           const dr = r - runR;
@@ -1045,8 +1161,8 @@
     const atlas = document.createElement('canvas');
     atlas.width = grid.cols * texW;
     atlas.height = grid.rows * texH;
-    // Atlas en superficie GPU (alpha: false) para captura instantánea desde decodificador hardware
-    const atlasCtx = atlas.getContext('2d', { alpha: false });
+    // Atlas en memoria CPU (willReadFrequently: true -> 0 MB VRAM GPU y 0 readbacks glReadPixels por frame en móviles)
+    const atlasCtx = atlas.getContext('2d', { alpha: false, willReadFrequently: true });
     if (!atlasCtx) {
       cache.extracting = false;
       if (onProgress) onProgress(1);
@@ -1069,6 +1185,10 @@
     let settled = false;
     let started = false;
     let retriedLoad = false;
+    let frame0RafRetried = false;
+    let consecutiveSeekTimeouts = 0;
+    let checkedSamples = 0;
+    let nonBlackSamples = 0;
     let safetyTimer = null;
     let seekWatchdog = null;
     let startFallbackTimer = null;
@@ -1097,7 +1217,23 @@
             if (firstValidIdx === -1) firstValidIdx = i;
           }
         }
-        if (validCount >= 1 && firstValidIdx >= 0) {
+        // Verifica muestra media para evitar marcar como listo un atlas 100% negro de decodificador pausado
+        if (validCount >= 1 && nonBlackSamples === 0) {
+          const midIdx = Math.min(frameCount - 1, Math.floor(frameCount * 0.5));
+          const probeIndices = [firstValidIdx, midIdx, frameCount - 1];
+          for (let p = 0; p < probeIndices.length; p++) {
+            const pi = probeIndices[p];
+            if (pi >= 0 && cache.validMask[pi]) {
+              checkedSamples++;
+              if (!isAtlasTileBlack(cache, pi)) {
+                nonBlackSamples++;
+                break;
+              }
+            }
+          }
+        }
+        const hasVisibleContent = checkedSamples === 0 || nonBlackSamples > 0;
+        if (validCount >= 1 && firstValidIdx >= 0 && hasVisibleContent) {
           let lastValidIdx = firstValidIdx;
           for (let i = 0; i < frameCount; i++) {
             if (cache.validMask[i]) {
@@ -1121,7 +1257,7 @@
       if (onDone) onDone();
     }
 
-    safetyTimer = window.setTimeout(finish, 20000);
+    safetyTimer = window.setTimeout(finish, IS_MOBILE_MEDIA ? 9000 : 18000);
 
     function retryWithFallbackUrl() {
       if (settled || started || retriedLoad) return;
@@ -1137,7 +1273,7 @@
     if (fallbackUrl && fallbackUrl !== srcUrl) {
       startFallbackTimer = window.setTimeout(() => {
         if (!started && !settled) retryWithFallbackUrl();
-      }, 2800);
+      }, 2400);
     }
 
     function captureFrame(idx) {
@@ -1173,6 +1309,10 @@
       if (settled) return;
       window.clearTimeout(seekWatchdog);
       if (frameIdx >= frameCount) {
+        if (checkedSamples > 0 && nonBlackSamples === 0) {
+          finish();
+          return;
+        }
         cache.ready = true;
         finish();
         return;
@@ -1194,9 +1334,14 @@
       try {
         seekWatchdog = window.setTimeout(() => {
           if (settled || !started) return;
+          consecutiveSeekTimeouts++;
+          if (IS_MOBILE_MEDIA && consecutiveSeekTimeouts >= 4) {
+            finish();
+            return;
+          }
           frameIdx++;
           captureNext();
-        }, 1400);
+        }, IS_MOBILE_MEDIA ? 750 : 1400);
         extractor.currentTime = t;
       } catch (_) {
         finish();
@@ -1223,17 +1368,38 @@
       finish();
     });
 
-    extractor.addEventListener('seeked', () => {
+    function commitCapturedFrame() {
       if (settled) return;
-      window.clearTimeout(seekWatchdog);
-      seekWatchdog = null;
-      captureFrame(frameIdx);
-      if (frameIdx === 1 && cache.validMask[0] && cache.validMask[1] && isAtlasTileBlack(cache, 0)) {
+      if (frameIdx === 0 || frameIdx === 1 || (frameIdx % 8) === 0) {
+        checkedSamples++;
+        if (!isAtlasTileBlack(cache, frameIdx)) {
+          nonBlackSamples++;
+        }
+      }
+      if (frameIdx === 1 && cache.validMask[0] && cache.validMask[1] && isAtlasTileBlack(cache, 0) && !isAtlasTileBlack(cache, 1)) {
         copyTile(1, 0);
       }
       if (onProgress) onProgress((frameIdx + 1) / frameCount);
       frameIdx++;
       captureNext();
+    }
+
+    extractor.addEventListener('seeked', () => {
+      if (settled) return;
+      window.clearTimeout(seekWatchdog);
+      seekWatchdog = null;
+      consecutiveSeekTimeouts = 0;
+      captureFrame(frameIdx);
+      if (frameIdx === 0 && !frame0RafRetried && isAtlasTileBlack(cache, 0)) {
+        frame0RafRetried = true;
+        window.requestAnimationFrame(() => {
+          if (settled) return;
+          captureFrame(0);
+          commitCapturedFrame();
+        });
+        return;
+      }
+      commitCapturedFrame();
     });
 
     extractor.addEventListener('loadeddata', startSeeks, { once: true });
@@ -1280,8 +1446,8 @@
       fallbackUrl: DIRECT_VIDEO_URL_MAP['heart-loop.mp4'],
       cache: heartFrameCache,
       frameCount: HEART_FRAME_COUNT,
-      texW: 200,
-      texH: 244,
+      texW: IS_MOBILE_MEDIA ? 140 : 200,
+      texH: IS_MOBILE_MEDIA ? 172 : 244,
       crop: HEART_CROP,
       isLoop: true,
       defaultDur: 5.95,
@@ -1305,11 +1471,22 @@
       if (cols === 0 || rows === 0) return false;
       const renderKey = `${cachePrefix}|${cols}x${rows}|${idx}|${light.toFixed(3)}`;
       if (!force && renderKey === lastRenderKey) return true;
+
+      if (!skipDraw && light >= 0.999) {
+        ensureRunsScope(`${cachePrefix}|${cols}x${rows}`);
+        const cachedRuns = activeRunsCache.get(idx);
+        if (cachedRuns) {
+          drawAsciiRuns(layout, cachedRuns);
+          lastRenderKey = renderKey;
+          return true;
+        }
+      }
+
       offCtx.clearRect(0, 0, cols, rows);
       if (!drawCachedFrame(offCtx, cache, idx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
       if (!skipDraw) {
-        drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer, light);
+        drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer, light, light >= 0.999 ? idx : undefined);
         lastRenderKey = renderKey;
       }
       return true;
@@ -1331,7 +1508,7 @@
       if (cols > 0 && rows > 0) {
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, viewW, viewH);
-        const pulse = 0.4 + 0.4 * Math.sin(nowMs * 0.006);
+        const pulse = 0.4 + 0.4 * Math.sin(wallNow * 0.006);
         ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
         ctx.fillStyle = getCachedRgb((255 * pulse) | 0, (160 * pulse) | 0, (185 * pulse) | 0);
         ctx.fillText('···', (offsetX + cols * cellW * 0.48) | 0, (offsetY + rows * cellH * 0.5) | 0);
@@ -1341,7 +1518,7 @@
   }
 
   function renderHeartLoop(nowMs, force, brightness, skipDraw) {
-    if (!heartStartWallMs) heartStartWallMs = nowMs;
+    if (!heartStartWallMs) heartStartWallMs = performance.now();
     return renderCachedLoop(heartFrameCache, heartVideo, heartStartWallMs, 'heart-cache', 5950, nowMs, force, brightness, skipDraw);
   }
 
@@ -1351,8 +1528,8 @@
       fallbackUrl: DIRECT_VIDEO_URL_MAP['bouquet-loop.mp4'],
       cache: bouquetFrameCache,
       frameCount: BOUQUET_FRAME_COUNT,
-      texW: 220,
-      texH: 206,
+      texW: IS_MOBILE_MEDIA ? 156 : 220,
+      texH: IS_MOBILE_MEDIA ? 146 : 206,
       crop: BOUQUET_CROP,
       isLoop: true,
       defaultDur: 4.95,
@@ -1363,7 +1540,7 @@
   }
 
   function renderBouquetLoop(nowMs, force, brightness, skipDraw) {
-    if (!bouquetStartWallMs) bouquetStartWallMs = nowMs;
+    if (!bouquetStartWallMs) bouquetStartWallMs = performance.now();
     return renderCachedLoop(bouquetFrameCache, bouquetVideo, bouquetStartWallMs, 'bouquet-cache', 4950, nowMs, force, brightness, skipDraw);
   }
 
@@ -1373,8 +1550,8 @@
       fallbackUrl: DIRECT_VIDEO_URL_MAP['panda-loop.mp4'],
       cache: pandaFrameCache,
       frameCount: PANDA_FRAME_COUNT,
-      texW: 240,
-      texH: 154,
+      texW: IS_MOBILE_MEDIA ? 168 : 240,
+      texH: IS_MOBILE_MEDIA ? 108 : 154,
       crop: PANDA_CROP,
       isLoop: true,
       defaultDur: 4.95,
@@ -1385,7 +1562,7 @@
   }
 
   function renderPandaLoop(nowMs, force, brightness, skipDraw) {
-    if (!pandaStartWallMs) pandaStartWallMs = nowMs;
+    if (!pandaStartWallMs) pandaStartWallMs = performance.now();
     return renderCachedLoop(pandaFrameCache, pandaVideo, pandaStartWallMs, 'panda-cache', 4950, nowMs, force, brightness, skipDraw);
   }
 
@@ -1589,10 +1766,17 @@
       if (cols === 0 || rows === 0) return false;
       const renderKey = `loop-cache|${cols}x${rows}|${cachedIdx}`;
       if (!force && renderKey === lastRenderKey) return true;
+      ensureRunsScope(`loop-cache|${cols}x${rows}`);
+      const cachedRuns = activeRunsCache.get(cachedIdx);
+      if (cachedRuns) {
+        drawAsciiRuns(layout, cachedRuns);
+        lastRenderKey = renderKey;
+        return true;
+      }
       offCtx.clearRect(0, 0, cols, rows);
       if (!drawCachedFrame(offCtx, loopFrameCache, cachedIdx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
-      drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
+      drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer, 1, cachedIdx);
       lastRenderKey = renderKey;
       return true;
     }
@@ -1667,10 +1851,17 @@
 
     const cache = frameCaches[type];
     if (hasCachedFrames(cache)) {
+      ensureRunsScope(`scrub-${type}|${cols}x${rows}`);
+      const cachedRuns = activeRunsCache.get(frameIdx);
+      if (cachedRuns) {
+        drawAsciiRuns(layout, cachedRuns);
+        lastScrubDrawKey = drawKey;
+        return true;
+      }
       offCtx.clearRect(0, 0, cols, rows);
       if (drawCachedFrame(offCtx, cache, frameIdx, 0, 0, cols, rows)) {
         computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
-        drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
+        drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer, 1, frameIdx);
         lastScrubDrawKey = drawKey;
         return true;
       }
@@ -1836,10 +2027,10 @@
 
     // Prioriza Atlas Sprite-Sheet en RAM (0 contención de decodificador en Android/iOS)
     if (heartFrameCache.ready && hasCachedFrames(heartFrameCache)) {
-      const refMs = nowMs || performance.now();
+      const refMs = performance.now();
       if (!heartStartWallMs) heartStartWallMs = refMs;
       const durMs = heartFrameCache.durationMs || 5950;
-      const elapsed = (refMs - heartStartWallMs) % durMs;
+      const elapsed = Math.max(0, refMs - heartStartWallMs) % durMs;
       const idx = Math.min(
         heartFrameCache.frameCount - 1,
         Math.floor((elapsed / durMs) * heartFrameCache.frameCount)
@@ -1879,10 +2070,10 @@
     const { cols, rows, crop } = morphBouquetLayout;
 
     if (bouquetFrameCache.ready && hasCachedFrames(bouquetFrameCache)) {
-      const refMs = nowMs || performance.now();
+      const refMs = performance.now();
       if (!bouquetStartWallMs) bouquetStartWallMs = refMs;
       const durMs = bouquetFrameCache.durationMs || 4950;
-      const elapsed = (refMs - bouquetStartWallMs) % durMs;
+      const elapsed = Math.max(0, refMs - bouquetStartWallMs) % durMs;
       const idx = Math.min(
         bouquetFrameCache.frameCount - 1,
         Math.floor((elapsed / durMs) * bouquetFrameCache.frameCount)
@@ -1922,10 +2113,10 @@
     const { cols, rows, crop } = morphPandaLayout;
 
     if (pandaFrameCache.ready && hasCachedFrames(pandaFrameCache)) {
-      const refMs = nowMs || performance.now();
+      const refMs = performance.now();
       if (!pandaStartWallMs) pandaStartWallMs = refMs;
       const durMs = pandaFrameCache.durationMs || 4950;
-      const elapsed = (refMs - pandaStartWallMs) % durMs;
+      const elapsed = Math.max(0, refMs - pandaStartWallMs) % durMs;
       const idx = Math.min(
         pandaFrameCache.frameCount - 1,
         Math.floor((elapsed / durMs) * pandaFrameCache.frameCount)
@@ -2020,7 +2211,8 @@
     const cy = rosesLayout.viewH * 0.5;
     const maxDist = Math.hypot(cx, cy) || 1;
 
-    const totalPairs = Math.max(srcList.length, dstList.length);
+    const rawTotalPairs = Math.max(srcList.length, dstList.length);
+    const totalPairs = IS_MOBILE_VIEW && rawTotalPairs > 2200 ? 2200 : rawTotalPairs;
     const particles = new Array(totalPairs);
 
     let lastDstIdx = -1;
@@ -2116,7 +2308,7 @@
     sampleLiveMorphRoses(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
-    const curFontSize = Math.round(rawFontSize * 2) * 0.5;
+    const curFontSize = quantizeMorphFontSize(rawFontSize);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
@@ -2282,7 +2474,8 @@
     }
     heartMorphMaxDist = maxSrcDist;
 
-    const totalPairs = Math.max(srcList.length, dstList.length);
+    const rawTotalPairs = Math.max(srcList.length, dstList.length);
+    const totalPairs = IS_MOBILE_VIEW && rawTotalPairs > 2200 ? 2200 : rawTotalPairs;
     const particles = new Array(totalPairs);
 
     let lastDstIdx = -1;
@@ -2385,7 +2578,7 @@
     sampleLiveMorphHeart(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
-    const curFontSize = Math.round(rawFontSize * 2) * 0.5;
+    const curFontSize = quantizeMorphFontSize(rawFontSize);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
@@ -2509,9 +2702,7 @@
       offscreen.width = layout.cols;
       offscreen.height = layout.rows;
     }
-    if (!lastRenderKey || charBuffer.length !== layout.cols * layout.rows) {
-      renderHeartLoop(performance.now(), true, 1, true);
-    }
+    renderHeartLoop(performance.now(), true, 1, true);
 
     const hGridW = layout.cols * layout.cellW;
     const hGridH = layout.rows * layout.cellH;
@@ -2565,7 +2756,8 @@
     }
     heartMorphMaxDist = maxSrcDist;
 
-    const totalPairs = Math.max(srcList.length, dstList.length);
+    const rawTotalPairs = Math.max(srcList.length, dstList.length);
+    const totalPairs = IS_MOBILE_VIEW && rawTotalPairs > 2200 ? 2200 : rawTotalPairs;
     const particles = new Array(totalPairs);
 
     let lastDstIdx = -1;
@@ -2659,7 +2851,7 @@
     sampleLiveMorphBouquet(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
-    const curFontSize = Math.round(rawFontSize * 2) * 0.5;
+    const curFontSize = quantizeMorphFontSize(rawFontSize);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
@@ -2785,9 +2977,7 @@
       offscreen.width = layout.cols;
       offscreen.height = layout.rows;
     }
-    if (!lastRenderKey || charBuffer.length !== layout.cols * layout.rows) {
-      renderBouquetLoop(performance.now(), true, 1, true);
-    }
+    renderBouquetLoop(performance.now(), true, 1, true);
 
     const bGridW = layout.cols * layout.cellW;
     const bGridH = layout.rows * layout.cellH;
@@ -2841,7 +3031,8 @@
     }
     heartMorphMaxDist = maxSrcDist;
 
-    const totalPairs = Math.max(srcList.length, dstList.length);
+    const rawTotalPairs = Math.max(srcList.length, dstList.length);
+    const totalPairs = IS_MOBILE_VIEW && rawTotalPairs > 2200 ? 2200 : rawTotalPairs;
     const particles = new Array(totalPairs);
 
     let lastDstIdx = -1;
@@ -2935,7 +3126,7 @@
     sampleLiveMorphPanda(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
-    const curFontSize = Math.round(rawFontSize * 2) * 0.5;
+    const curFontSize = quantizeMorphFontSize(rawFontSize);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
@@ -3061,9 +3252,7 @@
       offscreen.width = layout.cols;
       offscreen.height = layout.rows;
     }
-    if (!lastRenderKey || charBuffer.length !== layout.cols * layout.rows) {
-      renderPandaLoop(performance.now(), true, 1, true);
-    }
+    renderPandaLoop(performance.now(), true, 1, true);
 
     const pGridW = layout.cols * layout.cellW;
     const pGridH = layout.rows * layout.cellH;
@@ -3113,7 +3302,8 @@
     }
     heartMorphMaxDist = maxSrcDist;
 
-    const totalPairs = Math.max(srcList.length, dstList.length);
+    const rawTotalPairs = Math.max(srcList.length, dstList.length);
+    const totalPairs = IS_MOBILE_VIEW && rawTotalPairs > 2200 ? 2200 : rawTotalPairs;
     const particles = new Array(totalPairs);
 
     let lastDstIdx = -1;
@@ -3204,7 +3394,7 @@
     sampleLiveMorphCounter(false);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
-    const curFontSize = Math.round(rawFontSize * 2) * 0.5;
+    const curFontSize = quantizeMorphFontSize(rawFontSize);
 
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, layout.viewW, layout.viewH);
@@ -3525,6 +3715,19 @@
     };
   }
 
+  function drawFallbackHeartPath(targetCtx, cx, cy, w, h) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const topDipY = cy - hh * 0.34;
+    targetCtx.beginPath();
+    targetCtx.moveTo(cx, topDipY);
+    targetCtx.bezierCurveTo(cx - hw * 0.14, cy - hh * 0.98, cx - hw * 1.06, cy - hh * 0.86, cx - hw * 0.98, cy - hh * 0.12);
+    targetCtx.bezierCurveTo(cx - hw * 0.92, cy + hh * 0.44, cx - hw * 0.32, cy + hh * 0.78, cx, cy + hh * 0.96);
+    targetCtx.bezierCurveTo(cx + hw * 0.32, cy + hh * 0.78, cx + hw * 0.92, cy + hh * 0.44, cx + hw * 0.98, cy - hh * 0.12);
+    targetCtx.bezierCurveTo(cx + hw * 1.06, cy - hh * 0.86, cx + hw * 0.14, cy - hh * 0.98, cx, topDipY);
+    targetCtx.closePath();
+  }
+
   function renderHeartPuzzle(nowMs, forMorphCapture) {
     if ((!forMorphCapture && phase !== 'heart_puzzle') || !puzzleGeom) return;
     const { cols, rows, cellW, cellH, offsetX, offsetY, viewW, viewH } = layout;
@@ -3571,19 +3774,6 @@
       }
       offCtx.globalAlpha = 1;
     }
-
-  function drawFallbackHeartPath(targetCtx, cx, cy, w, h) {
-    const hw = w * 0.5;
-    const hh = h * 0.5;
-    const topDipY = cy - hh * 0.34;
-    targetCtx.beginPath();
-    targetCtx.moveTo(cx, topDipY);
-    targetCtx.bezierCurveTo(cx - hw * 0.14, cy - hh * 0.98, cx - hw * 1.06, cy - hh * 0.86, cx - hw * 0.98, cy - hh * 0.12);
-    targetCtx.bezierCurveTo(cx - hw * 0.92, cy + hh * 0.44, cx - hw * 0.32, cy + hh * 0.78, cx, cy + hh * 0.96);
-    targetCtx.bezierCurveTo(cx + hw * 0.32, cy + hh * 0.78, cx + hw * 0.92, cy + hh * 0.44, cx + hw * 0.98, cy - hh * 0.12);
-    targetCtx.bezierCurveTo(cx + hw * 1.06, cy - hh * 0.86, cx + hw * 0.14, cy - hh * 0.98, cx, topDipY);
-    targetCtx.closePath();
-  }
 
     // Silueta blanca animada en la posición del corazón realista
     const reveal = clamp01(puzzleAnimState.outlineReveal);
@@ -3784,29 +3974,52 @@
   }
 
   function showDedicationText() {
-    const words = initDedicationWords();
     dedicationPanel.setAttribute('aria-hidden', 'false');
     dedicationPanel.classList.add('is-visible');
+
+    // En móvil anima las 4-6 líneas (0 spans con filter:blur -> evita cuelgue del compositor GPU en Android/iOS)
+    if (IS_MOBILE_VIEW) {
+      if (gsapApi && dedicationLines.length > 0) {
+        gsapApi.killTweensOf(dedicationLines);
+        gsapApi.fromTo(
+          dedicationLines,
+          { opacity: 0, y: 10 },
+          {
+            opacity: 1,
+            y: 0,
+            duration: 0.52,
+            stagger: 0.16,
+            ease: 'power2.out',
+            clearProps: 'transform',
+          }
+        );
+      } else {
+        dedicationLines.forEach((el) => {
+          el.style.opacity = '1';
+          el.style.transform = '';
+        });
+      }
+      return;
+    }
+
+    const words = initDedicationWords();
     if (gsapApi) {
       gsapApi.killTweensOf(words);
       gsapApi.fromTo(
         words,
-        { opacity: 0, y: 9, filter: 'blur(6px)' },
+        { opacity: 0, y: 8 },
         {
           opacity: 1,
           y: 0,
-          filter: 'blur(0px)',
-          duration: 0.44,
-          stagger: 0.045,
+          duration: 0.42,
+          stagger: 0.042,
           ease: 'power2.out',
-          force3D: true,
-          clearProps: 'filter,transform',
+          clearProps: 'transform',
         }
       );
     } else {
       words.forEach((el) => {
         el.style.opacity = '1';
-        el.style.filter = '';
         el.style.transform = '';
       });
     }
@@ -3830,7 +4043,10 @@
       cancelAnimationFrame(dedicationRafId);
       dedicationRafId = 0;
     }
-    if (gsapApi && dedicationWords.length > 0) gsapApi.killTweensOf(dedicationWords);
+    if (gsapApi) {
+      if (dedicationWords.length > 0) gsapApi.killTweensOf(dedicationWords);
+      if (dedicationLines.length > 0) gsapApi.killTweensOf(dedicationLines);
+    }
     dedicationPanel.classList.remove('is-visible');
     dedicationPanel.setAttribute('aria-hidden', 'true');
   }
@@ -4863,12 +5079,42 @@
     return false;
   }
 
+  let lastPointerActivityAtMs = 0;
+
+  function resetOrphanedPointerState() {
+    bloomSwipe.active = false;
+    bloomSwipe.pointerId = null;
+    if (puzzleState.dragging) {
+      puzzleState.dragging = false;
+      puzzleState.pointerId = null;
+    }
+    if (dragActive) {
+      dragActive = false;
+      dragPointerId = null;
+      if (isScrubbablePhase(phase)) {
+        settleScrubAfterInput(dragTargetProgress, 0);
+      }
+    }
+    stage.classList.remove('is-dragging');
+  }
+
   /* =========================================================
      Gestos Táctiles / Ratón / Rueda para abrir y deslizar en 3D con GSAP
      ========================================================= */
   stage.addEventListener('pointerdown', (e) => {
     if (e.target === backBtn || backBtn.contains(e.target)) return;
     if (e.target === enterBtn || enterBtn.contains(e.target)) return;
+
+    const now = performance.now();
+    // Auto-libera gestos huérfanos si el SO móvil interceptó un pointerup/pointercancel
+    if (
+      (bloomSwipe.active || dragActive || puzzleState.dragging) &&
+      lastPointerActivityAtMs > 0 &&
+      now - lastPointerActivityAtMs > 2500
+    ) {
+      resetOrphanedPointerState();
+    }
+    lastPointerActivityAtMs = now;
 
     if (phase === 'bloom_ready') {
       if (bloomSwipe.active) return;
@@ -4925,13 +5171,6 @@
 
     if (!isScrubbablePhase(phase) || isAnimatingScrub || dragActive) return;
 
-    try {
-      if (window.screen && window.screen.orientation && window.screen.orientation.lock) {
-        const lockRes = window.screen.orientation.lock('portrait');
-        if (lockRes && typeof lockRes.catch === 'function') lockRes.catch(() => {});
-      }
-    } catch (_) {}
-
     const pt = getStageCoords(e);
     dragActive = true;
     dragPointerId = e.pointerId;
@@ -4950,6 +5189,9 @@
   });
 
   stage.addEventListener('pointermove', (e) => {
+    if (bloomSwipe.active || dragActive || puzzleState.dragging) {
+      lastPointerActivityAtMs = performance.now();
+    }
     const pt = getStageCoords(e);
     if (phase === 'bloom_ready') {
       if (!bloomSwipe.active || e.pointerId !== bloomSwipe.pointerId) return;
@@ -5057,6 +5299,17 @@
 
   stage.addEventListener('pointerup', finishPointerDrag);
   stage.addEventListener('pointercancel', finishPointerDrag);
+  stage.addEventListener('lostpointercapture', finishPointerDrag);
+  window.addEventListener('pointerup', finishPointerDrag);
+  window.addEventListener('pointercancel', finishPointerDrag);
+  window.addEventListener('blur', resetOrphanedPointerState);
+  stage.addEventListener('touchend', (e) => {
+    if (e.target === backBtn || backBtn.contains(e.target)) return;
+    if (e.target === enterBtn || enterBtn.contains(e.target)) return;
+    if (phase === 'bloom_ready' && performance.now() - lastBloomTriggerAtMs > 400) {
+      beginBloomFromSwipe();
+    }
+  }, { passive: true });
   stage.addEventListener('click', (e) => {
     if (e.target === backBtn || backBtn.contains(e.target)) return;
     if (e.target === enterBtn || enterBtn.contains(e.target)) return;
@@ -5068,6 +5321,30 @@
   });
   stage.addEventListener('pointerleave', () => {
     if (!dragActive && isScrubbablePhase(phase)) reset3DTilt();
+  });
+
+  // Recuperación automática si el SO móvil purga la superficie del canvas (contextlost)
+  canvas.addEventListener('contextlost', (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    clearActiveRunsCache();
+    lastRenderKey = '';
+    lastScrubDrawKey = '';
+  });
+  canvas.addEventListener('contextrestored', () => {
+    clearActiveRunsCache();
+    updateLayout();
+    needsStaticRedraw = true;
+    if (phase === 'bloom_ready') {
+      renderMediaAscii(video, null, 0, true);
+    } else if (phase === 'heart_scene') {
+      renderHeartLoop(performance.now(), true, heartRevealState.light);
+    } else if (phase === 'bouquet_scene') {
+      renderBouquetLoop(performance.now(), true, 1);
+    } else if (phase === 'panda_scene') {
+      renderPandaLoop(performance.now(), true, 1);
+    } else if (phase === 'counter_scene') {
+      renderCounterScene(performance.now(), true);
+    }
   });
 
   // Soporte fluido con rueda/trackpad también sincronizado con GSAP
@@ -5308,7 +5585,17 @@
       prewarmAllLayoutFonts();
     });
 
-    await Promise.all([minIntroPromise, downloadAndDecodePromise, puzzleImagesPromise]);
+    const preloadDeadlineMs = IS_MOBILE_MEDIA ? 26000 : 35000;
+    const boundedPreloadPromise = Promise.race([
+      Promise.all([downloadAndDecodePromise, puzzleImagesPromise]),
+      sleepMs(preloadDeadlineMs),
+    ]);
+
+    await Promise.all([minIntroPromise, boundedPreloadPromise]);
+    if (!video.getAttribute('src')) {
+      video.src = blobSrcMap['video.mp4'] || DIRECT_VIDEO_URL_MAP['video.mp4'];
+      video.load();
+    }
     if (loadFill) loadFill.style.transform = 'scaleX(1)';
     startAsciiExperience();
   }

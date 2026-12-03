@@ -64,7 +64,7 @@ body {
   cursor: grabbing;
 }
 
-/* Videos ocultos detrás del fondo #000 (z-index negativo para que rotación 3D nunca los exponga) */
+/* Videos ocultos detrás del canvas #000 (z-index positivo + 16px para que Chrome/WebKit móvil nunca los suspenda por oclusión) */
 #source-video,
 #loop-video,
 #envelope-open-video,
@@ -75,11 +75,11 @@ body {
   position: fixed;
   top: 0;
   left: 0;
-  width: 2px;
-  height: 2px;
-  opacity: 0.002;
+  width: 16px;
+  height: 16px;
+  opacity: 0.015;
   pointer-events: none;
-  z-index: -10;
+  z-index: 1;
 }
 
 /* =========================================================
@@ -237,7 +237,6 @@ body {
   opacity: 0;
   z-index: 10;
   transform-style: preserve-3d;
-  will-change: transform;
   touch-action: none;
   transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -598,6 +597,7 @@ body {
   z-index: 25;
   pointer-events: none;
   opacity: 0;
+  contain: layout style;
 }
 
 .dedication-panel.is-visible {
@@ -702,5 +702,19 @@ body {
   100% {
     transform: translate(-50%, -50%) scale(19);
     opacity: 0;
+  }
+}
+
+/* Optimización GPU para móviles táctiles: conserva estética Liquid Glass sin saturar GPUs Adreno/Mali */
+@media (hover: none) and (pointer: coarse) {
+  .liquid-glass-btn,
+  .back-glass-btn {
+    backdrop-filter: blur(10px) saturate(150%);
+    -webkit-backdrop-filter: blur(10px) saturate(150%);
+  }
+
+  .back-glass-btn,
+  .action-hint {
+    filter: none !important;
   }
 }
