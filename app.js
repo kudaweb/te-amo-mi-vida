@@ -30,7 +30,7 @@
   const OUTLINE_ALPHA_CROP = { x: 0.372, y: 0.296, w: 0.256, h: 0.418 };
   const FULL_CROP = { x: 0, y: 0, w: 1, h: 1 };
 
-  const SCRUB_FRAME_COUNT = IS_MOBILE_VIEW ? 54 : 72;
+  const SCRUB_FRAME_COUNT = IS_MOBILE_VIEW ? 42 : 72;
   const SCRUB_TEX_W = 200;
   const SCRUB_TEX_H = 202;
 
@@ -129,21 +129,21 @@
   let envTargetCache = null;
 
   // Cachés de frames pre-decodificados en RAM (0 bloqueos de autoplay/decodificación en móvil)
-  const LOOP_FRAME_COUNT = IS_MOBILE_VIEW ? 64 : 72;
+  const LOOP_FRAME_COUNT = IS_MOBILE_VIEW ? 42 : 72;
   const LOOP_TEX_W = 240;
   const LOOP_TEX_H = 135;
   const loopFrameCache = { frames: [], ready: false, extracting: false, durationMs: 5950 };
   let loopStartWallMs = 0;
 
-  const HEART_FRAME_COUNT = IS_MOBILE_VIEW ? 60 : 72;
+  const HEART_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
   const heartFrameCache = { frames: [], ready: false, extracting: false, durationMs: 5950 };
   let heartStartWallMs = 0;
 
-  const BOUQUET_FRAME_COUNT = IS_MOBILE_VIEW ? 56 : 72;
+  const BOUQUET_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
   const bouquetFrameCache = { frames: [], ready: false, extracting: false, durationMs: 4950 };
   let bouquetStartWallMs = 0;
 
-  const PANDA_FRAME_COUNT = IS_MOBILE_VIEW ? 56 : 72;
+  const PANDA_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
   const pandaFrameCache = { frames: [], ready: false, extracting: false, durationMs: 4950 };
   let pandaStartWallMs = 0;
 
@@ -773,7 +773,7 @@
     extractor.setAttribute('playsinline', '');
     extractor.setAttribute('webkit-playsinline', '');
     extractor.preload = 'auto';
-    extractor.style.cssText = 'position:fixed;top:0;left:0;width:2px;height:2px;opacity:0.001;pointer-events:none;z-index:-20;';
+    extractor.style.cssText = 'position:fixed;top:0;left:0;width:16px;height:16px;opacity:0.01;pointer-events:none;z-index:-1;';
     (document.body || document.documentElement).appendChild(extractor);
     return extractor;
   }
@@ -838,7 +838,7 @@
             if (!firstValid) firstValid = cache.frames[i];
           }
         }
-        if (validCount >= 8 && firstValid) {
+        if (validCount >= 1 && firstValid) {
           let lastValid = firstValid;
           for (let i = 0; i < frameCount; i++) {
             if (cache.frames[i]) {
@@ -856,7 +856,7 @@
       if (onDone) onDone();
     }
 
-    safetyTimer = window.setTimeout(finish, 12000);
+    safetyTimer = window.setTimeout(finish, 25000);
 
     function captureFrame(idx) {
       try {
@@ -912,7 +912,7 @@
           if (settled || !started) return;
           frameIdx++;
           captureNext();
-        }, 1500);
+        }, 1200);
         extractor.currentTime = t;
       } catch (_) {
         finish();
@@ -2065,10 +2065,21 @@
     return true;
   }
 
+  let morphWaitStartMs = 0;
+
   function renderHeartMorph(nowMs) {
     if (!morphPrepared) {
-      enterHeartScene(true);
-      return;
+      if (!prepareHeartMorph()) {
+        if (!heartFrameCache.ready && heartVideo.readyState === 0) {
+          heartVideo.load();
+          const hp = heartVideo.play();
+          if (hp && typeof hp.catch === 'function') hp.catch(() => {});
+        }
+        if (nowMs - morphWaitStartMs > 2800) {
+          enterHeartScene(true);
+        }
+        return;
+      }
     }
 
     sampleLiveMorphHeart(false, nowMs);
@@ -2352,6 +2363,15 @@
 
   function renderBouquetMorph(nowMs) {
     if (!morphPrepared && !prepareBouquetMorph()) {
+      if (!bouquetFrameCache.ready && bouquetVideo.readyState === 0) {
+        bouquetVideo.load();
+        const bp = bouquetVideo.play();
+        if (bp && typeof bp.catch === 'function') bp.catch(() => {});
+      }
+      if (nowMs - morphWaitStartMs > 2800) {
+        enterBouquetScene(true);
+        return;
+      }
       renderHeartLoop(nowMs, false, 1);
       return;
     }
@@ -2639,6 +2659,15 @@
 
   function renderPandaMorph(nowMs) {
     if (!morphPrepared && !preparePandaMorph()) {
+      if (!pandaFrameCache.ready && pandaVideo.readyState === 0) {
+        pandaVideo.load();
+        const pp = pandaVideo.play();
+        if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+      }
+      if (nowMs - morphWaitStartMs > 2800) {
+        enterPandaScene(true);
+        return;
+      }
       renderBouquetLoop(nowMs, false, 1);
       return;
     }
@@ -3540,6 +3569,7 @@
 
     updateLayout('heart');
     if (!heartFrameCache.ready && (!keepPlaying || heartVideo.paused)) {
+      if (heartVideo.readyState === 0) heartVideo.load();
       if (!keepPlaying) {
         heartVideo.currentTime = 0;
         heartStartWallMs = performance.now();
@@ -3569,6 +3599,7 @@
 
     updateLayout('bouquet');
     if (!bouquetFrameCache.ready && (!keepPlaying || bouquetVideo.paused)) {
+      if (bouquetVideo.readyState === 0) bouquetVideo.load();
       if (!keepPlaying) {
         bouquetVideo.currentTime = 0;
         bouquetStartWallMs = performance.now();
@@ -3590,7 +3621,8 @@
     hideDedicationText();
     morphPrepared = false;
     morphParticles = [];
-    bouquetStartWallMs = performance.now();
+    morphWaitStartMs = performance.now();
+    bouquetStartWallMs = morphWaitStartMs;
     prepareBouquetMorph();
     phase = 'bouquet_morphing';
   }
@@ -3608,6 +3640,7 @@
 
     updateLayout('panda');
     if (!pandaFrameCache.ready && (!keepPlaying || pandaVideo.paused)) {
+      if (pandaVideo.readyState === 0) pandaVideo.load();
       if (!keepPlaying) {
         pandaVideo.currentTime = 0;
         pandaStartWallMs = performance.now();
@@ -3629,7 +3662,8 @@
     hideDedicationText();
     morphPrepared = false;
     morphParticles = [];
-    pandaStartWallMs = performance.now();
+    morphWaitStartMs = performance.now();
+    pandaStartWallMs = morphWaitStartMs;
     preparePandaMorph();
     phase = 'panda_morphing';
   }
@@ -3696,15 +3730,14 @@
   }
 
   function startHeartMorphTransition() {
+    if (phase === 'heart_morphing' || phase === 'heart_scene') return;
     hideBackButton();
     hideActionHint();
     morphPrepared = false;
     morphParticles = [];
-    if (prepareHeartMorph()) {
-      phase = 'heart_morphing';
-    } else {
-      enterHeartScene(true);
-    }
+    morphWaitStartMs = performance.now();
+    prepareHeartMorph();
+    phase = 'heart_morphing';
   }
 
   function completeHeartPuzzle() {
@@ -3719,6 +3752,7 @@
     // Arranca heartStartWallMs en el gesto del usuario; solo usa <video> si el caché en RAM no está listo
     heartStartWallMs = performance.now();
     if (!heartFrameCache.ready) {
+      if (heartVideo.readyState === 0) heartVideo.load();
       heartVideo.currentTime = 0;
       heartVideo.loop = true;
       const hp = heartVideo.play();
@@ -3748,6 +3782,11 @@
         duration: 0.28,
         ease: 'power2.out',
       }, 0);
+      window.setTimeout(() => {
+        if (phase === 'heart_puzzle' && puzzleState.locked) {
+          startHeartMorphTransition();
+        }
+      }, 600);
     } else {
       puzzlePosState.pieceCx = puzzleGeom.slotCx;
       puzzlePosState.pieceCy = puzzleGeom.slotCy;
@@ -4798,6 +4837,12 @@
         await extractCachePromise(startHeartFrameExtraction, 'heart');
         await extractCachePromise(startBouquetFrameExtraction, 'bouquet');
         await extractCachePromise(startPandaFrameExtraction, 'panda');
+        // Precarga de respaldo después de extraer los cachés secuencialmente en móvil
+        envelopeOpenVideo.load();
+        envelopeSlideVideo.load();
+        heartVideo.load();
+        bouquetVideo.load();
+        pandaVideo.load();
       } else {
         await Promise.all([
           videoReady,
