@@ -4225,7 +4225,7 @@
     } catch (_) {}
 
     renderMediaAscii(video, null, 0, true);
-    showActionHint('Desliza para comenzar');
+    showActionHint('Haz clic para comenzar');
 
     requestAnimationFrame(() => {
       canvas.classList.add('is-visible');
