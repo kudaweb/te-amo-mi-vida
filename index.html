@@ -7,7 +7,8 @@
   <meta property="og:title" content="Te amo mi vida" />
   <meta property="og:description" content="Cada latido, cada recuerdo y cada segundo juntos por siempre." />
   <title>Te amo mi vida</title>
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body>
   <main id="stage" class="stage">
@@ -77,25 +78,23 @@
       </div>
     </div>
 
-    <!-- Videos fuente ocultos -->
+    <!-- Videos fuente ocultos (cargados vía Blob RAM sin doble descarga inicial) -->
     <video
       id="source-video"
-      src="video.mp4"
       muted
       playsinline
       webkit-playsinline
-      preload="auto"
+      preload="none"
       aria-hidden="true"
     ></video>
 
     <video
       id="loop-video"
-      src="roses-loop.mp4"
       muted
       loop
       playsinline
       webkit-playsinline
-      preload="metadata"
+      preload="none"
       aria-hidden="true"
     ></video>
 
@@ -184,6 +183,6 @@
   </main>
 
   <script src="gsap.min.js"></script>
-  <script src="app.js?v=30"></script>
+  <script src="app.js?v=31"></script>
 </body>
 </html>
