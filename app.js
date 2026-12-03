@@ -1264,9 +1264,10 @@
 
   function getLiveLoopFrameIndex(nowMs) {
     if (!loopFrameCache.ready || !hasCachedFrames(loopFrameCache)) return -1;
-    if (!loopStartWallMs) loopStartWallMs = nowMs;
+    const wallNow = performance.now();
+    if (!loopStartWallMs) loopStartWallMs = wallNow;
     const durMs = loopFrameCache.durationMs || 5950;
-    const elapsed = (nowMs - loopStartWallMs) % durMs;
+    const elapsed = Math.max(0, wallNow - loopStartWallMs) % durMs;
     return Math.min(
       loopFrameCache.frameCount - 1,
       Math.floor((elapsed / durMs) * loopFrameCache.frameCount)
@@ -1292,9 +1293,10 @@
 
   function renderCachedLoop(cache, fallbackMedia, startWallMs, cachePrefix, defaultDurMs, nowMs, force, brightness, skipDraw) {
     const light = brightness === undefined ? 1 : clamp01(brightness);
+    const wallNow = performance.now();
     if (cache.ready && hasCachedFrames(cache)) {
       const durMs = cache.durationMs || defaultDurMs;
-      const elapsed = (nowMs - startWallMs) % durMs;
+      const elapsed = Math.max(0, wallNow - startWallMs) % durMs;
       const idx = Math.min(
         cache.frameCount - 1,
         Math.floor((elapsed / durMs) * cache.frameCount)
@@ -2077,8 +2079,9 @@
   }
 
   function renderSymbolReorderMorph(nowMs) {
+    const wallNow = performance.now();
     if (!morphPrepared && !prepareSymbolMorph(morphDirection)) {
-      if (nowMs - morphWaitStartMs > 2200) {
+      if (wallNow - morphWaitStartMs > 2200) {
         if (morphDirection === 'to_envelope') {
           loopVideo.pause();
           enterEnvelopeReadyState();
@@ -2087,16 +2090,20 @@
         }
         return;
       }
-      renderRosesLoop(nowMs, false);
+      renderRosesLoop(wallNow, false);
       return;
     }
 
-    const elapsed = nowMs - morphStartMs;
-    const globalU = clamp01(elapsed / morphDurationMs);
+    const hardMaxMs = (morphDurationMs || MORPH_DURATION_MS) + 2600;
+    const elapsed = wallNow - morphStartMs;
+    const globalU = (morphWaitStartMs > 0 && wallNow - morphWaitStartMs > hardMaxMs)
+      ? 1
+      : clamp01(elapsed / morphDurationMs);
     if (globalU >= 1) {
       const toEnv = morphDirection === 'to_envelope';
       morphParticles = [];
       morphPrepared = false;
+      resetMorphBuckets();
       if (toEnv) {
         loopVideo.pause();
         enterEnvelopeReadyState();
@@ -2106,7 +2113,7 @@
       return;
     }
 
-    sampleLiveMorphRoses(false, nowMs);
+    sampleLiveMorphRoses(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
     const curFontSize = Math.round(rawFontSize * 2) * 0.5;
@@ -2349,28 +2356,33 @@
   let morphWaitStartMs = 0;
 
   function renderHeartMorph(nowMs) {
+    const wallNow = performance.now();
     if (!morphPrepared) {
       if (!prepareHeartMorph()) {
         if (!heartFrameCache.ready && heartVideo.readyState < 2) {
           ensureFallbackVideoPlaying(heartVideo, 'heart-loop.mp4', false);
         }
-        if (nowMs - morphWaitStartMs > 2200) {
+        if (wallNow - morphWaitStartMs > 2200) {
           enterHeartScene(true);
         }
         return;
       }
     }
 
-    const elapsed = nowMs - morphStartMs;
-    const globalU = clamp01(elapsed / morphDurationMs);
+    const hardMaxMs = (morphDurationMs || HEART_MORPH_DURATION_MS) + 2600;
+    const elapsed = wallNow - morphStartMs;
+    const globalU = (morphWaitStartMs > 0 && wallNow - morphWaitStartMs > hardMaxMs)
+      ? 1
+      : clamp01(elapsed / morphDurationMs);
     if (globalU >= 1) {
       morphParticles = [];
       morphPrepared = false;
+      resetMorphBuckets();
       enterHeartScene(true);
       return;
     }
 
-    sampleLiveMorphHeart(false, nowMs);
+    sampleLiveMorphHeart(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
     const curFontSize = Math.round(rawFontSize * 2) * 0.5;
@@ -2618,28 +2630,33 @@
   }
 
   function renderBouquetMorph(nowMs) {
+    const wallNow = performance.now();
     if (!morphPrepared && !prepareBouquetMorph()) {
       if (!bouquetFrameCache.ready && bouquetVideo.readyState < 2) {
         ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', false);
       }
-      if (nowMs - morphWaitStartMs > 2200) {
+      if (wallNow - morphWaitStartMs > 2200) {
         enterBouquetScene(true);
         return;
       }
-      renderHeartLoop(nowMs, false, 1);
+      renderHeartLoop(wallNow, false, 1);
       return;
     }
 
-    const elapsed = nowMs - morphStartMs;
-    const globalU = clamp01(elapsed / morphDurationMs);
+    const hardMaxMs = (morphDurationMs || HEART_MORPH_DURATION_MS) + 2600;
+    const elapsed = wallNow - morphStartMs;
+    const globalU = (morphWaitStartMs > 0 && wallNow - morphWaitStartMs > hardMaxMs)
+      ? 1
+      : clamp01(elapsed / morphDurationMs);
     if (globalU >= 1) {
       morphParticles = [];
       morphPrepared = false;
+      resetMorphBuckets();
       enterBouquetScene(true);
       return;
     }
 
-    sampleLiveMorphBouquet(false, nowMs);
+    sampleLiveMorphBouquet(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
     const curFontSize = Math.round(rawFontSize * 2) * 0.5;
@@ -2889,28 +2906,33 @@
   }
 
   function renderPandaMorph(nowMs) {
+    const wallNow = performance.now();
     if (!morphPrepared && !preparePandaMorph()) {
       if (!pandaFrameCache.ready && pandaVideo.readyState < 2) {
         ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', false);
       }
-      if (nowMs - morphWaitStartMs > 2200) {
+      if (wallNow - morphWaitStartMs > 2200) {
         enterPandaScene(true);
         return;
       }
-      renderBouquetLoop(nowMs, false, 1);
+      renderBouquetLoop(wallNow, false, 1);
       return;
     }
 
-    const elapsed = nowMs - morphStartMs;
-    const globalU = clamp01(elapsed / morphDurationMs);
+    const hardMaxMs = (morphDurationMs || HEART_MORPH_DURATION_MS) + 2600;
+    const elapsed = wallNow - morphStartMs;
+    const globalU = (morphWaitStartMs > 0 && wallNow - morphWaitStartMs > hardMaxMs)
+      ? 1
+      : clamp01(elapsed / morphDurationMs);
     if (globalU >= 1) {
       morphParticles = [];
       morphPrepared = false;
+      resetMorphBuckets();
       enterPandaScene(true);
       return;
     }
 
-    sampleLiveMorphPanda(false, nowMs);
+    sampleLiveMorphPanda(false, wallNow);
 
     const rawFontSize = lerp(morphStartFontSize, morphEndFontSize, easeInOutCubic(globalU));
     const curFontSize = Math.round(rawFontSize * 2) * 0.5;
@@ -3156,20 +3178,25 @@
   }
 
   function renderCounterMorph(nowMs) {
+    const wallNow = performance.now();
     if (!morphPrepared && !prepareCounterMorph()) {
-      if (nowMs - morphWaitStartMs > 2200) {
+      if (wallNow - morphWaitStartMs > 2200) {
         enterCounterScene();
         return;
       }
-      renderPandaLoop(nowMs, false, 1);
+      renderPandaLoop(wallNow, false, 1);
       return;
     }
 
-    const elapsed = nowMs - morphStartMs;
-    const globalU = clamp01(elapsed / morphDurationMs);
+    const hardMaxMs = (morphDurationMs || HEART_MORPH_DURATION_MS) + 2600;
+    const elapsed = wallNow - morphStartMs;
+    const globalU = (morphWaitStartMs > 0 && wallNow - morphWaitStartMs > hardMaxMs)
+      ? 1
+      : clamp01(elapsed / morphDurationMs);
     if (globalU >= 1) {
       morphParticles = [];
       morphPrepared = false;
+      resetMorphBuckets();
       enterCounterScene();
       return;
     }
@@ -3375,6 +3402,7 @@
     phase = 'envelope_ready';
     activeScrubType = 'open';
     isAnimatingScrub = false;
+    window.clearTimeout(finishScrubFailsafeTimer);
     if (gsapApi) gsapApi.killTweensOf(scrubState);
     scrubState.progress = typeof startProgress === 'number' ? startProgress : 0;
     dragTargetProgress = scrubState.progress;
@@ -3398,6 +3426,7 @@
     phase = 'envelope_opened_ready';
     activeScrubType = 'slide';
     isAnimatingScrub = false;
+    window.clearTimeout(finishScrubFailsafeTimer);
     if (gsapApi) gsapApi.killTweensOf(scrubState);
     scrubState.progress = 0;
     dragTargetProgress = 0;
@@ -3543,6 +3572,19 @@
       offCtx.globalAlpha = 1;
     }
 
+  function drawFallbackHeartPath(targetCtx, cx, cy, w, h) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const topDipY = cy - hh * 0.34;
+    targetCtx.beginPath();
+    targetCtx.moveTo(cx, topDipY);
+    targetCtx.bezierCurveTo(cx - hw * 0.14, cy - hh * 0.98, cx - hw * 1.06, cy - hh * 0.86, cx - hw * 0.98, cy - hh * 0.12);
+    targetCtx.bezierCurveTo(cx - hw * 0.92, cy + hh * 0.44, cx - hw * 0.32, cy + hh * 0.78, cx, cy + hh * 0.96);
+    targetCtx.bezierCurveTo(cx + hw * 0.32, cy + hh * 0.78, cx + hw * 0.92, cy + hh * 0.44, cx + hw * 0.98, cy - hh * 0.12);
+    targetCtx.bezierCurveTo(cx + hw * 1.06, cy - hh * 0.86, cx + hw * 0.14, cy - hh * 0.98, cx, topDipY);
+    targetCtx.closePath();
+  }
+
     // Silueta blanca animada en la posición del corazón realista
     const reveal = clamp01(puzzleAnimState.outlineReveal);
     if (outlineBoostCanvas && reveal > 0.01) {
@@ -3610,19 +3652,32 @@
         offCtx.drawImage(outlineWorkCanvas, gx0, gy0);
         offCtx.globalCompositeOperation = 'source-over';
       }
+    } else if (reveal > 0.01) {
+      const prox = clamp01(puzzleAnimState.proximity);
+      const breath = puzzleState.locked ? 1 : 1 + Math.sin(t * 2.2) * 0.013 + prox * 0.025;
+      const curOW = (puzzleGeom.outlineW * breath) / cellW;
+      const curOH = (puzzleGeom.outlineH * breath) / cellH;
+      const cxGrid = (puzzleGeom.slotCx - offsetX) / cellW;
+      const cyGrid = (puzzleGeom.slotCy - offsetY) / cellH;
+      offCtx.save();
+      drawFallbackHeartPath(offCtx, cxGrid, cyGrid, curOW * 0.82, curOH * 0.82);
+      offCtx.strokeStyle = `rgba(255, 228, 236, ${(0.82 * reveal).toFixed(2)})`;
+      offCtx.lineWidth = Math.max(1.5, Math.min(curOW, curOH) * 0.08);
+      offCtx.stroke();
+      offCtx.restore();
     }
 
-    // Pieza del corazón rojo pintado (PNG sin fondo) encima
-    if (heartPieceReady && heartPieceImg.naturalWidth > 0) {
-      const floatAmp = !puzzleState.dragging && !puzzleState.locked && swapT > 0.35
-        ? Math.sin(t * 2.0) * 3.5 * clamp01((swapT - 0.35) / 0.65)
-        : 0;
-      const dragScale = puzzleState.dragging ? 1.04 : 1.0;
-      const pw = (puzzlePosState.pieceW * dragScale) / cellW;
-      const ph = (puzzlePosState.pieceH * dragScale) / cellH;
-      const pxGrid = (puzzlePosState.pieceCx - offsetX) / cellW - pw * 0.5;
-      const pyGrid = (puzzlePosState.pieceCy + floatAmp - offsetY) / cellH - ph * 0.5;
+    // Pieza del corazón rojo pintado (PNG sin fondo) encima o respaldo vectorial si no cargó la imagen
+    const floatAmp = !puzzleState.dragging && !puzzleState.locked && swapT > 0.35
+      ? Math.sin(t * 2.0) * 3.5 * clamp01((swapT - 0.35) / 0.65)
+      : 0;
+    const dragScale = puzzleState.dragging ? 1.04 : 1.0;
+    const pw = (puzzlePosState.pieceW * dragScale) / cellW;
+    const ph = (puzzlePosState.pieceH * dragScale) / cellH;
+    const pxGrid = (puzzlePosState.pieceCx - offsetX) / cellW - pw * 0.5;
+    const pyGrid = (puzzlePosState.pieceCy + floatAmp - offsetY) / cellH - ph * 0.5;
 
+    if (heartPieceReady && heartPieceImg.naturalWidth > 0) {
       const nw = heartPieceImg.naturalWidth;
       const nh = heartPieceImg.naturalHeight;
       offCtx.drawImage(
@@ -3636,6 +3691,23 @@
         pw,
         ph
       );
+    } else if (pw > 1 && ph > 1) {
+      offCtx.save();
+      drawFallbackHeartPath(offCtx, pxGrid + pw * 0.5, pyGrid + ph * 0.5, pw * 0.86, ph * 0.86);
+      const grad = offCtx.createRadialGradient(
+        pxGrid + pw * 0.38,
+        pyGrid + ph * 0.36,
+        Math.max(1, pw * 0.08),
+        pxGrid + pw * 0.5,
+        pyGrid + ph * 0.5,
+        Math.max(2, pw * 0.65)
+      );
+      grad.addColorStop(0, '#ff6a7b');
+      grad.addColorStop(0.55, '#d91d3a');
+      grad.addColorStop(1, '#78091b');
+      offCtx.fillStyle = grad;
+      offCtx.fill();
+      offCtx.restore();
     }
 
     computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
@@ -3812,16 +3884,50 @@
     scheduleDedication('bouquet_scene', BOUQUET_DEDICATION_LINES);
   }
 
-  function startBouquetMorphTransition() {
+  function finishMorphToTarget(targetPhase) {
+    morphParticles = [];
+    morphPrepared = false;
+    resetMorphBuckets();
+    if (targetPhase === 'heart_morphing') {
+      enterHeartScene(true);
+    } else if (targetPhase === 'bouquet_morphing') {
+      enterBouquetScene(true);
+    } else if (targetPhase === 'panda_morphing') {
+      enterPandaScene(true);
+    } else if (targetPhase === 'counter_morphing') {
+      enterCounterScene();
+    } else if (targetPhase === 'morphing') {
+      if (morphDirection === 'to_envelope') {
+        loopVideo.pause();
+        enterEnvelopeReadyState();
+      } else {
+        enterRosesLoopFromBack();
+      }
+    } else if (targetPhase === 'bloom') {
+      activateLoopVideo(performance.now());
+    }
+  }
+
+  function startSceneMorph(targetPhase, durationMs, prepareFn) {
     hideBackButton();
     hideActionHint();
     hideDedicationText();
     morphPrepared = false;
     morphParticles = [];
+    morphDurationMs = durationMs;
     morphWaitStartMs = performance.now();
-    bouquetStartWallMs = morphWaitStartMs;
-    prepareBouquetMorph();
-    phase = 'bouquet_morphing';
+    try {
+      prepareFn();
+      phase = targetPhase;
+    } catch (_) {
+      finishMorphToTarget(targetPhase);
+    }
+  }
+
+  function startBouquetMorphTransition() {
+    if (phase === 'bouquet_morphing' || phase === 'bouquet_scene') return;
+    bouquetStartWallMs = performance.now();
+    startSceneMorph('bouquet_morphing', HEART_MORPH_DURATION_MS, prepareBouquetMorph);
   }
 
   function enterPandaScene(keepPlaying) {
@@ -3848,15 +3954,9 @@
   }
 
   function startPandaMorphTransition() {
-    hideBackButton();
-    hideActionHint();
-    hideDedicationText();
-    morphPrepared = false;
-    morphParticles = [];
-    morphWaitStartMs = performance.now();
-    pandaStartWallMs = morphWaitStartMs;
-    preparePandaMorph();
-    phase = 'panda_morphing';
+    if (phase === 'panda_morphing' || phase === 'panda_scene') return;
+    pandaStartWallMs = performance.now();
+    startSceneMorph('panda_morphing', HEART_MORPH_DURATION_MS, preparePandaMorph);
   }
 
   function enterCounterScene() {
@@ -3879,15 +3979,9 @@
   }
 
   function startCounterMorphTransition() {
-    hideBackButton();
-    hideActionHint();
-    hideDedicationText();
+    if (phase === 'counter_morphing' || phase === 'counter_scene') return;
     window.clearTimeout(counterHintTimer);
-    morphPrepared = false;
-    morphParticles = [];
-    morphWaitStartMs = performance.now();
-    prepareCounterMorph();
-    phase = 'counter_morphing';
+    startSceneMorph('counter_morphing', HEART_MORPH_DURATION_MS, prepareCounterMorph);
   }
 
   function handleCounterLeftClick() {
@@ -3922,13 +4016,7 @@
 
   function startHeartMorphTransition() {
     if (phase === 'heart_morphing' || phase === 'heart_scene') return;
-    hideBackButton();
-    hideActionHint();
-    morphPrepared = false;
-    morphParticles = [];
-    morphWaitStartMs = performance.now();
-    prepareHeartMorph();
-    phase = 'heart_morphing';
+    startSceneMorph('heart_morphing', HEART_MORPH_DURATION_MS, prepareHeartMorph);
   }
 
   function completeHeartPuzzle() {
@@ -3989,6 +4077,7 @@
     phase = 'heart_puzzle';
     activeScrubType = 'slide';
     isAnimatingScrub = false;
+    window.clearTimeout(finishScrubFailsafeTimer);
     window.clearTimeout(wheelIdleTimer);
     if (gsapApi) {
       gsapApi.killTweensOf(scrubState);
@@ -4056,19 +4145,38 @@
   /* =========================================================
      Controlador GSAP de Scrubbing 3D Frame-by-Frame
      ========================================================= */
+  let finishScrubFailsafeTimer = null;
+
   function finishScrubTo(targetVal, durationSec, easeName, onDone) {
     isAnimatingScrub = true;
     const type = activeScrubType;
+    window.clearTimeout(finishScrubFailsafeTimer);
+
+    let completed = false;
+    const finalize = () => {
+      if (completed) return;
+      completed = true;
+      window.clearTimeout(finishScrubFailsafeTimer);
+      isAnimatingScrub = false;
+      if (onDone) onDone();
+    };
 
     if (!gsapApi) {
       scrubState.progress = targetVal;
       renderScrubFrame(type, targetVal, true);
-      isAnimatingScrub = false;
-      if (onDone) onDone();
+      finalize();
       return;
     }
 
     gsapApi.killTweensOf(scrubState);
+    finishScrubFailsafeTimer = window.setTimeout(() => {
+      if (completed) return;
+      if (gsapApi) gsapApi.killTweensOf(scrubState);
+      scrubState.progress = targetVal;
+      renderScrubFrame(type, targetVal, true);
+      finalize();
+    }, Math.max(450, Math.round(durationSec * 1000) + 380));
+
     gsapApi.to(scrubState, {
       progress: targetVal,
       duration: durationSec,
@@ -4076,10 +4184,7 @@
       onUpdate: () => {
         renderScrubFrame(type, scrubState.progress, false);
       },
-      onComplete: () => {
-        isAnimatingScrub = false;
-        if (onDone) onDone();
-      },
+      onComplete: finalize,
     });
   }
 
@@ -4135,8 +4240,48 @@
     }
   }
 
+  let bloomStartedAtMs = 0;
+  let bloomPausedSinceMs = 0;
+  let lastBloomTriggerAtMs = 0;
+  let lastSceneAdvanceAtMs = 0;
+
   function updateBloomToLoopTransition(nowMs) {
-    if (phase !== 'bloom' || !Number.isFinite(video.duration) || video.duration <= 0) {
+    if (phase !== 'bloom') {
+      return 0;
+    }
+
+    const wallNow = performance.now();
+    if (!bloomStartedAtMs) bloomStartedAtMs = wallNow;
+    if (video.paused) {
+      if (!bloomPausedSinceMs) bloomPausedSinceMs = wallNow;
+    } else {
+      bloomPausedSinceMs = 0;
+    }
+
+    const hasDuration = Number.isFinite(video.duration) && video.duration > 0;
+    const bloomElapsedMs = wallNow - bloomStartedAtMs;
+    const pausedTooLong = bloomPausedSinceMs > 0 && wallNow - bloomPausedSinceMs > 2800;
+    const totalTimeoutExceeded = bloomElapsedMs > ((hasDuration ? video.duration : 6.0) + 3.5) * 1000;
+
+    if (pausedTooLong || totalTimeoutExceeded) {
+      if (!crossfadeStarted) {
+        crossfadeStarted = true;
+        crossfadeStartWallMs = wallNow;
+        loopStartWallMs = wallNow;
+        if (!IS_MOBILE_MEDIA || !loopFrameCache.ready) {
+          ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', true);
+          loopVideo.playbackRate = 1.0;
+        }
+        showEnterButton();
+      }
+      if (totalTimeoutExceeded || wallNow - crossfadeStartWallMs >= CROSSFADE_WINDOW_SEC * 1100) {
+        activateLoopVideo(wallNow);
+        return 1;
+      }
+      return clamp01((wallNow - crossfadeStartWallMs) / (CROSSFADE_WINDOW_SEC * 1100));
+    }
+
+    if (!hasDuration) {
       return 0;
     }
 
@@ -4144,11 +4289,11 @@
 
     if (!transitionStarted && remaining <= SLOWDOWN_WINDOW_SEC) {
       transitionStarted = true;
-      transitionStartWallMs = nowMs;
+      transitionStartWallMs = wallNow;
     }
 
     if (transitionStarted && !IS_MOBILE_VIEW) {
-      const slowElapsed = nowMs - transitionStartWallMs;
+      const slowElapsed = wallNow - transitionStartWallMs;
       const slowU = Math.min(1, slowElapsed / (SLOWDOWN_WINDOW_SEC * 1150));
       const targetRate = 1 - (1 - MIN_PLAYBACK_RATE) * (0.5 * (1 - Math.cos(Math.PI * slowU)));
       try {
@@ -4158,8 +4303,8 @@
 
     if (!crossfadeStarted && remaining <= CROSSFADE_WINDOW_SEC) {
       crossfadeStarted = true;
-      crossfadeStartWallMs = nowMs;
-      loopStartWallMs = nowMs;
+      crossfadeStartWallMs = wallNow;
+      loopStartWallMs = wallNow;
       if (!IS_MOBILE_MEDIA || !loopFrameCache.ready) {
         ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', true);
         loopVideo.playbackRate = 1.0;
@@ -4169,11 +4314,11 @@
 
     if (crossfadeStarted) {
       const fadeDurationMs = CROSSFADE_WINDOW_SEC * 1100;
-      const u = Math.min(1, (nowMs - crossfadeStartWallMs) / fadeDurationMs);
+      const u = Math.min(1, (wallNow - crossfadeStartWallMs) / fadeDurationMs);
       const blend = u * u * (3 - 2 * u);
 
       if (u >= 1 || remaining <= 0.05) {
-        activateLoopVideo(nowMs);
+        activateLoopVideo(wallNow);
         return 1;
       }
       return blend;
@@ -4237,7 +4382,9 @@
           updateEnvelopeFloat(nowMs);
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      finishMorphToTarget(phase);
+    }
   }
 
   function primeVideoElement(mediaEl, fileKey) {
@@ -4315,9 +4462,15 @@
       hideBackButton();
     }
 
-    prepareSymbolMorph(direction);
-    phase = 'morphing';
-    morphStartMs = performance.now();
+    morphDurationMs = direction === 'to_envelope' ? MORPH_DURATION_MS : REVERSE_MORPH_MS;
+    try {
+      prepareSymbolMorph(direction);
+      phase = 'morphing';
+      morphStartMs = performance.now();
+    } catch (_) {
+      morphDirection = direction;
+      finishMorphToTarget('morphing');
+    }
   }
 
   function handleBackClick() {
@@ -4414,6 +4567,10 @@
 
   function beginBloomFromSwipe() {
     if (phase !== 'bloom_ready') return;
+    const now = performance.now();
+    lastBloomTriggerAtMs = now;
+    bloomStartedAtMs = now;
+    bloomPausedSinceMs = 0;
     phase = 'bloom';
     bloomSwipe.active = false;
     bloomSwipe.pointerId = null;
@@ -4464,7 +4621,11 @@
       video.currentTime = 0.02;
     } catch (_) {}
 
-    renderMediaAscii(video, null, 0, true);
+    if (!renderMediaAscii(video, null, 0, true)) {
+      video.addEventListener('loadeddata', () => {
+        if (phase === 'bloom_ready') renderMediaAscii(video, null, 0, true);
+      }, { once: true });
+    }
     showActionHint('Haz clic para comenzar');
 
     requestAnimationFrame(() => {
@@ -4566,22 +4727,42 @@
     }
   }
 
+  let orientationSettleTimer = null;
+
   window.addEventListener('resize', handleViewportResize);
   window.addEventListener('orientationchange', () => {
     window.requestAnimationFrame(() => handleViewportResize({ type: 'orientationchange' }));
+    window.clearTimeout(orientationSettleTimer);
+    orientationSettleTimer = window.setTimeout(() => {
+      handleViewportResize({ type: 'orientationchange' });
+    }, 180);
   });
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', handleViewportResize);
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      lastRenderKey = '';
-      lastScrubDrawKey = '';
-      needsStaticRedraw = true;
-      if (phase === 'bloom' && video.paused) {
-        const vp = video.play();
-        if (vp && typeof vp.catch === 'function') vp.catch(() => {});
+    if (document.hidden) {
+      if (phase === 'bloom' && !video.paused) {
+        try { video.pause(); } catch (_) {}
       }
+      bloomPausedSinceMs = 0;
+      return;
+    }
+    lastRenderKey = '';
+    lastScrubDrawKey = '';
+    needsStaticRedraw = true;
+    bloomPausedSinceMs = 0;
+    if (phase === 'bloom' && video.paused) {
+      const vp = video.play();
+      if (vp && typeof vp.catch === 'function') vp.catch(() => {});
+    } else if (phase === 'loop' && (!IS_MOBILE_MEDIA || !loopFrameCache.ready) && loopVideo.paused) {
+      ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', false);
+    } else if (phase === 'heart_scene' && !heartFrameCache.ready && heartVideo.paused) {
+      ensureFallbackVideoPlaying(heartVideo, 'heart-loop.mp4', false);
+    } else if (phase === 'bouquet_scene' && !bouquetFrameCache.ready && bouquetVideo.paused) {
+      ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', false);
+    } else if (phase === 'panda_scene' && !pandaFrameCache.ready && pandaVideo.paused) {
+      ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', false);
     }
   });
 
@@ -4641,13 +4822,56 @@
     handleBackClick();
   });
 
+  function advanceSceneFromStageInput() {
+    const now = performance.now();
+    if (now - lastSceneAdvanceAtMs < 320) return true;
+
+    if (phase === 'heart_scene') {
+      lastSceneAdvanceAtMs = now;
+      bouquetStartWallMs = now;
+      if (!bouquetFrameCache.ready) {
+        if (IS_MOBILE_MEDIA) releaseVideoElement(heartVideo);
+        ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', true);
+      }
+      startBouquetMorphTransition();
+      return true;
+    }
+
+    if (phase === 'bouquet_scene') {
+      lastSceneAdvanceAtMs = now;
+      pandaStartWallMs = now;
+      if (!pandaFrameCache.ready) {
+        if (IS_MOBILE_MEDIA) releaseVideoElement(bouquetVideo);
+        ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', true);
+      }
+      startPandaMorphTransition();
+      return true;
+    }
+
+    if (phase === 'panda_scene') {
+      lastSceneAdvanceAtMs = now;
+      startCounterMorphTransition();
+      return true;
+    }
+
+    if (phase === 'counter_scene') {
+      lastSceneAdvanceAtMs = now;
+      handleCounterLeftClick();
+      return true;
+    }
+
+    return false;
+  }
+
   /* =========================================================
      Gestos Táctiles / Ratón / Rueda para abrir y deslizar en 3D con GSAP
      ========================================================= */
   stage.addEventListener('pointerdown', (e) => {
     if (e.target === backBtn || backBtn.contains(e.target)) return;
+    if (e.target === enterBtn || enterBtn.contains(e.target)) return;
 
     if (phase === 'bloom_ready') {
+      if (bloomSwipe.active) return;
       const pt = getStageCoords(e);
       bloomSwipe.active = true;
       bloomSwipe.pointerId = e.pointerId;
@@ -4660,54 +4884,12 @@
       return;
     }
 
-    if (phase === 'heart_scene') {
-      const pt = getStageCoords(e);
-      const vw = layout.viewW || window.innerWidth || 1280;
-      if (pt.x <= vw * 0.56) {
-        bouquetStartWallMs = performance.now();
-        if (!bouquetFrameCache.ready) {
-          if (IS_MOBILE_MEDIA) releaseVideoElement(heartVideo);
-          ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', true);
-        }
-        startBouquetMorphTransition();
-      }
-      return;
-    }
-
-    if (phase === 'bouquet_scene') {
-      const pt = getStageCoords(e);
-      const vw = layout.viewW || window.innerWidth || 1280;
-      if (pt.x <= vw * 0.56) {
-        pandaStartWallMs = performance.now();
-        if (!pandaFrameCache.ready) {
-          if (IS_MOBILE_MEDIA) releaseVideoElement(bouquetVideo);
-          ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', true);
-        }
-        startPandaMorphTransition();
-      }
-      return;
-    }
-
-    if (phase === 'panda_scene') {
-      const pt = getStageCoords(e);
-      const vw = layout.viewW || window.innerWidth || 1280;
-      if (pt.x <= vw * 0.56) {
-        startCounterMorphTransition();
-      }
-      return;
-    }
-
-    if (phase === 'counter_scene') {
-      const pt = getStageCoords(e);
-      const vw = layout.viewW || window.innerWidth || 1280;
-      if (pt.x <= vw * 0.56) {
-        handleCounterLeftClick();
-      }
+    if (advanceSceneFromStageInput()) {
       return;
     }
 
     if (phase === 'heart_puzzle') {
-      if (puzzleState.locked || !puzzleGeom) return;
+      if (puzzleState.locked || puzzleState.dragging || !puzzleGeom) return;
       const pt = getStageCoords(e);
       const hitHalfW = Math.max(48, puzzlePosState.pieceW * 0.56);
       const hitHalfH = Math.max(48, puzzlePosState.pieceH * 0.56);
@@ -4741,7 +4923,7 @@
       return;
     }
 
-    if (!isScrubbablePhase(phase) || isAnimatingScrub) return;
+    if (!isScrubbablePhase(phase) || isAnimatingScrub || dragActive) return;
 
     try {
       if (window.screen && window.screen.orientation && window.screen.orientation.lock) {
@@ -4875,6 +5057,15 @@
 
   stage.addEventListener('pointerup', finishPointerDrag);
   stage.addEventListener('pointercancel', finishPointerDrag);
+  stage.addEventListener('click', (e) => {
+    if (e.target === backBtn || backBtn.contains(e.target)) return;
+    if (e.target === enterBtn || enterBtn.contains(e.target)) return;
+    if (phase === 'bloom_ready' && performance.now() - lastBloomTriggerAtMs > 400) {
+      beginBloomFromSwipe();
+      return;
+    }
+    advanceSceneFromStageInput();
+  });
   stage.addEventListener('pointerleave', () => {
     if (!dragActive && isScrubbablePhase(phase)) reset3DTilt();
   });
@@ -4916,9 +5107,29 @@
      Sistema de Precarga en RAM (Blob URLs) durante la pantalla de carga inicial
      ========================================================= */
   async function fetchAsBlobUrl(url, onProgress) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let inactivityTimer = null;
+    let hardTimer = null;
+    const armInactivity = () => {
+      if (!controller) return;
+      window.clearTimeout(inactivityTimer);
+      inactivityTimer = window.setTimeout(() => {
+        try { controller.abort(); } catch (_) {}
+      }, 12000);
+    };
+    if (controller) {
+      armInactivity();
+      hardTimer = window.setTimeout(() => {
+        try { controller.abort(); } catch (_) {}
+      }, 28000);
+    }
+
     try {
-      const res = await fetch(url);
-      if (!res.ok) return url;
+      const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+      if (!res.ok) {
+        onProgress(1);
+        return url;
+      }
       const total = Number(res.headers.get('content-length')) || 0;
       if (!res.body || !total) {
         const blob = await res.blob();
@@ -4930,6 +5141,7 @@
       const chunks = [];
       let received = 0;
       while (true) {
+        armInactivity();
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
@@ -4942,6 +5154,9 @@
     } catch (_) {
       onProgress(1);
       return url;
+    } finally {
+      window.clearTimeout(inactivityTimer);
+      window.clearTimeout(hardTimer);
     }
   }
 
