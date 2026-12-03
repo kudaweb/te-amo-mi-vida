@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <meta property="og:title" content="Te amo mi vida" />
+  <meta property="og:description" content="Cada latido, cada recuerdo y cada segundo juntos por siempre." />
+  <title>Te amo mi vida</title>
+  <link rel="stylesheet" href="styles.css?v=3" />
+</head>
+<body>
+  <main id="stage" class="stage">
+    <!-- Secuencia inicial (0s - 3s): Motion graphic de rotación -->
+    <div id="intro-overlay" class="intro-overlay" aria-live="polite">
+      <div class="rotate-graphic" aria-hidden="true">
+        <svg class="rotate-svg" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path
+            class="rotate-arc"
+            d="M 88 30 A 38 38 0 0 1 96 62"
+            stroke="url(#arcGrad)"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+          <path
+            class="rotate-arrowhead"
+            d="M 91.5 57.5 L 96.2 63.2 L 101 57.5"
+            stroke="rgba(255, 255, 255, 0.78)"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+
+          <g class="phone-group">
+            <rect
+              class="phone-body"
+              x="43"
+              y="26"
+              width="34"
+              height="68"
+              rx="7"
+              stroke="rgba(255, 255, 255, 0.92)"
+              stroke-width="2.2"
+              fill="rgba(255, 255, 255, 0.03)"
+            />
+            <rect
+              class="phone-island"
+              x="54"
+              y="31.5"
+              width="12"
+              height="2.5"
+              rx="1.25"
+              fill="rgba(255, 255, 255, 0.75)"
+            />
+            <rect
+              class="phone-homebar"
+              x="53"
+              y="87.5"
+              width="14"
+              height="2"
+              rx="1"
+              fill="rgba(255, 255, 255, 0.5)"
+            />
+          </g>
+
+          <defs>
+            <linearGradient id="arcGrad" x1="88" y1="30" x2="96" y2="62" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="rgba(255, 255, 255, 0.05)" />
+              <stop offset="100%" stop-color="rgba(255, 255, 255, 0.8)" />
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <p class="rotate-label">Rota el celular</p>
+      <div class="load-track" aria-hidden="true">
+        <div id="load-fill" class="load-fill"></div>
+      </div>
+    </div>
+
+    <!-- Videos fuente ocultos -->
+    <video
+      id="source-video"
+      src="video.mp4"
+      muted
+      playsinline
+      webkit-playsinline
+      preload="auto"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="loop-video"
+      src="roses-loop.mp4"
+      muted
+      loop
+      playsinline
+      webkit-playsinline
+      preload="auto"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="envelope-open-video"
+      src="envelope-open.mp4?v=2"
+      muted
+      playsinline
+      webkit-playsinline
+      preload="metadata"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="envelope-slide-video"
+      src="envelope-slide.mp4?v=2"
+      muted
+      playsinline
+      webkit-playsinline
+      preload="metadata"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="heart-video"
+      src="heart-loop.mp4"
+      muted
+      loop
+      playsinline
+      webkit-playsinline
+      preload="metadata"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="bouquet-video"
+      src="bouquet-loop.mp4"
+      muted
+      loop
+      playsinline
+      webkit-playsinline
+      preload="metadata"
+      aria-hidden="true"
+    ></video>
+
+    <video
+      id="panda-video"
+      src="panda-loop.mp4"
+      muted
+      loop
+      playsinline
+      webkit-playsinline
+      preload="metadata"
+      aria-hidden="true"
+    ></video>
+
+    <!-- Lienzo de renderizado ASCII a color en tiempo real -->
+    <canvas id="ascii-canvas" aria-hidden="true"></canvas>
+
+    <!-- Botón Liquid Glass "Entrar" -->
+    <div id="enter-wrap" class="enter-wrap" aria-hidden="true">
+      <button id="enter-btn" class="liquid-glass-btn" type="button" tabindex="-1">
+        <span class="btn-specular" aria-hidden="true"></span>
+        <span class="btn-glint" aria-hidden="true"></span>
+        <span class="btn-sheen" aria-hidden="true"></span>
+        <span class="btn-ripple" aria-hidden="true"></span>
+        <span class="btn-label">Entrar</span>
+      </button>
+    </div>
+
+    <!-- Botón Liquid Glass "Volver" -->
+    <button id="back-btn" class="back-glass-btn" type="button" aria-hidden="true" tabindex="-1">
+      <svg class="back-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M10 3.2L5.2 8L10 12.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span class="back-label">Volver</span>
+    </button>
+
+    <!-- Instrucción textual pura (no botón) para interactuar con la carta -->
+    <p id="action-prompt" class="action-hint" aria-live="polite" aria-hidden="true"></p>
+
+    <!-- Palabras románticas a la derecha junto al corazón palpitando -->
+    <section id="dedication-panel" class="dedication-panel" aria-hidden="true">
+      <p class="dedication-line">Así como acabas de completar mi corazón, completarás mi vida todos los días.</p>
+      <p class="dedication-line">Eres la mujer que más he amado por toda mi vida y, desde que decidimos unir nuestros corazones, no he dudado un solo segundo lo mucho que te amo.</p>
+      <p class="dedication-line">Aunque no solo segundos, sino días, semanas, meses y ahora más de medio año he estado pensando todos los días en lo mucho que te amo.</p>
+      <p class="dedication-line">Cada día hago hasta lo imposible para volvernos a ver, porque cada día que invierto en ti valdrá las decenas de años que estaremos juntos y todo lo que viviremos siempre juntos.</p>
+      <p class="dedication-line dedication-accent">Por eso, el corazón hecho por mí a la izquierda de este mensaje, que representa cada latido que mi corazón da ahora mismo y que cada latido está abrazado por ese amor tan intenso que tenemos, no es un simple corazón, es mi corazón latiendo 70 veces por minuto por ti y por nadie más.</p>
+      <p class="dedication-line dedication-accent">ahora si, puedes clicar el corazon por que esto no es lo unico para ti y jamas lo será. toca con el dedo el corazon a la izquierda palpitando por ti.</p>
+    </section>
+  </main>
+
+  <script src="gsap.min.js"></script>
+  <script src="app.js?v=25"></script>
+</body>
+</html>
