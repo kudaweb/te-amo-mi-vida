@@ -1070,49 +1070,15 @@
 
   function computeCaracasElapsed(nowUtcMs) {
     const safeNow = Math.max(nowUtcMs, LOVE_START_UTC_MS);
-    const nowC = new Date(safeNow + CARACAS_OFFSET_MS);
-    const startC = new Date(LOVE_START_UTC_MS + CARACAS_OFFSET_MS);
-
-    let years = nowC.getUTCFullYear() - startC.getUTCFullYear();
-    let months = nowC.getUTCMonth() - startC.getUTCMonth();
-    let days = nowC.getUTCDate() - startC.getUTCDate();
-    let hours = nowC.getUTCHours() - startC.getUTCHours();
-    let minutes = nowC.getUTCMinutes() - startC.getUTCMinutes();
-    let seconds = nowC.getUTCSeconds() - startC.getUTCSeconds();
-
-    if (seconds < 0) {
-      seconds += 60;
-      minutes -= 1;
-    }
-    if (minutes < 0) {
-      minutes += 60;
-      hours -= 1;
-    }
-    if (hours < 0) {
-      hours += 24;
-      days -= 1;
-    }
-    if (days < 0) {
-      const prevMonthDays = new Date(Date.UTC(nowC.getUTCFullYear(), nowC.getUTCMonth(), 0)).getUTCDate();
-      days += prevMonthDays;
-      months -= 1;
-    }
-    if (months < 0) {
-      months += 12;
-      years -= 1;
-    }
-    if (years < 0) {
-      years = 0;
-      months = 0;
-      days = 0;
-      hours = 0;
-      minutes = 0;
-      seconds = 0;
-    }
+    const totalSeconds = Math.max(0, Math.floor((safeNow - LOVE_START_UTC_MS) / 1000));
+    const totalHours = Math.floor(totalSeconds / 3600);
+    const totalDays = Math.floor(totalSeconds / 86400);
+    const hours = Math.floor((totalSeconds % 86400) / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = totalSeconds % 60;
 
     const realNowC = new Date(nowUtcMs + CARACAS_OFFSET_MS);
     const caracasClock = `${pad2(realNowC.getUTCHours())}:${pad2(realNowC.getUTCMinutes())}:${pad2(realNowC.getUTCSeconds())}`;
-    const totalDays = Math.max(0, Math.floor((safeNow - LOVE_START_UTC_MS) / 86400000));
     const isUnlocked = nowUtcMs >= UNLOCK_DEC20_UTC_MS;
     const remMs = Math.max(0, UNLOCK_DEC20_UTC_MS - nowUtcMs);
     const remTotalSec = Math.floor(remMs / 1000);
@@ -1122,13 +1088,11 @@
     const remSeconds = remTotalSec % 60;
 
     return {
-      years,
-      months,
-      days,
+      totalHours,
+      totalDays,
       hours,
       minutes,
       seconds,
-      totalDays,
       caracasClock,
       isUnlocked,
       remDays,
@@ -1202,11 +1166,9 @@
     counterSrcCtx.textAlign = 'center';
     counterSrcCtx.textBaseline = 'middle';
 
-    // Fila 1: Años/Meses/Días en dígitos ASCII gigantes
-    const primaryText = elapsed.years > 0
-      ? `${pad2(elapsed.years)}A ${pad2(elapsed.months)}M ${pad2(elapsed.days)}D`
-      : `${pad2(elapsed.months)}M  ${pad2(elapsed.days)}D`;
-    const primaryFontPx = Math.round(ch * (elapsed.years > 0 ? 0.16 : 0.21));
+    // Fila 1: Días totales juntos en dígitos ASCII gigantes
+    const primaryText = `${elapsed.totalDays} DÍAS`;
+    const primaryFontPx = Math.round(ch * 0.21);
     const grad1 = counterSrcCtx.createLinearGradient(0, ch * 0.23, 0, ch * 0.44);
     grad1.addColorStop(0, '#ffffff');
     grad1.addColorStop(1, '#ffd0e0');
@@ -1242,7 +1204,7 @@
       outB,
       outChars,
       Math.round(rows * 0.47),
-      elapsed.years > 0 ? 'AÑOS     MESES     DÍAS' : 'MESES          DÍAS',
+      `${elapsed.totalHours} HORAS JUNTOS EN TOTAL`,
       236,
       218,
       224
@@ -3719,10 +3681,9 @@
 
     counterMilestoneOpen = !counterMilestoneOpen;
     if (counterMilestoneOpen) {
-      const totalMonths = elapsed.years * 12 + elapsed.months;
       const unlockedLines = [
         { text: '¡Llegó el 20 de diciembre de 2026 y nuestro amor sigue creciendo sin límites!', accent: true },
-        { text: `Ya son ${totalMonths} meses, ${elapsed.days} días (${elapsed.totalDays} días en total) desde aquel 20 de mayo de 2026 a las 12:36, hora Caracas.`, accent: false },
+        { text: `Ya son ${elapsed.totalDays} días, ${pad2(elapsed.hours)} horas, ${pad2(elapsed.minutes)} minutos y ${pad2(elapsed.seconds)} segundos (${elapsed.totalHours} horas en total) desde aquel 20 de mayo de 2026 a las 12:36, hora Caracas.`, accent: false },
         { text: 'Cada segundo que suma este reloj a tu lado vale toda la vida entera.', accent: false },
         { text: 'Gracias por seguir caminando conmigo. TE AMO MI VIDA.', accent: true },
       ];
@@ -4555,12 +4516,6 @@
     const pt = getStageCoords(e);
     if (phase === 'bloom_ready') {
       if (!bloomSwipe.active || e.pointerId !== bloomSwipe.pointerId) return;
-      if (Math.hypot(pt.x - bloomSwipe.startX, pt.y - bloomSwipe.startY) >= 18) {
-        try {
-          stage.releasePointerCapture(e.pointerId);
-        } catch (_) {}
-        beginBloomFromSwipe();
-      }
       return;
     }
 
