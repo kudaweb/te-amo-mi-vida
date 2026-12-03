@@ -128,29 +128,62 @@
 
   let envTargetCache = null;
 
-  // Cachés de frames pre-decodificados en RAM (0 bloqueos de autoplay/decodificación en móvil)
+  // Cachés de frames pre-decodificados en Atlas Sprite-Sheet GPU (1 único <canvas> por video -> 0 saturación VRAM/Skia en Android)
+  function createFrameCache(durationMs) {
+    return {
+      atlas: null,
+      atlasCols: 0,
+      atlasRows: 0,
+      texW: 0,
+      texH: 0,
+      frameCount: 0,
+      validMask: null,
+      ready: false,
+      extracting: false,
+      durationMs: durationMs || 0,
+      videoWidth: 1920,
+      videoHeight: 1080,
+    };
+  }
+
   const LOOP_FRAME_COUNT = IS_MOBILE_VIEW ? 42 : 72;
   const LOOP_TEX_W = 240;
   const LOOP_TEX_H = 135;
-  const loopFrameCache = { frames: [], ready: false, extracting: false, durationMs: 5950 };
+  const loopFrameCache = createFrameCache(5950);
   let loopStartWallMs = 0;
 
   const HEART_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
-  const heartFrameCache = { frames: [], ready: false, extracting: false, durationMs: 5950 };
+  const heartFrameCache = createFrameCache(5950);
   let heartStartWallMs = 0;
 
   const BOUQUET_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
-  const bouquetFrameCache = { frames: [], ready: false, extracting: false, durationMs: 4950 };
+  const bouquetFrameCache = createFrameCache(4950);
   let bouquetStartWallMs = 0;
 
   const PANDA_FRAME_COUNT = IS_MOBILE_VIEW ? 36 : 72;
-  const pandaFrameCache = { frames: [], ready: false, extracting: false, durationMs: 4950 };
+  const pandaFrameCache = createFrameCache(4950);
   let pandaStartWallMs = 0;
 
   const frameCaches = {
-    open: { frames: [], ready: false, extracting: false },
-    slide: { frames: [], ready: false, extracting: false },
+    open: createFrameCache(3000),
+    slide: createFrameCache(3000),
   };
+
+  const warmedFontKeys = new Set();
+  function warmFontRange(minFs, maxFs, chars) {
+    const sample = chars || ' .,:;-=+*#%@/|\\';
+    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
+      const k = `${fs.toFixed(1)}|${sample.length}`;
+      if (warmedFontKeys.has(k)) continue;
+      warmedFontKeys.add(k);
+      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
+      ctx.fillText(sample, -200, -200);
+    }
+  }
+
+  function resetMorphBuckets() {
+    morphBucketHead.fill(-1);
+  }
 
   const heartPieceImg = new Image();
   const heartOutlineImg = new Image();
@@ -209,15 +242,39 @@
     });
   }
 
-  const blobSrcMap = {
+  const DIRECT_VIDEO_URL_MAP = {
     'video.mp4': 'video.mp4',
     'roses-loop.mp4': 'roses-loop.mp4',
-    'envelope-open.mp4': 'envelope-open.mp4',
-    'envelope-slide.mp4': 'envelope-slide.mp4',
+    'envelope-open.mp4': 'envelope-open.mp4?v=2',
+    'envelope-slide.mp4': 'envelope-slide.mp4?v=2',
     'heart-loop.mp4': 'heart-loop.mp4',
     'bouquet-loop.mp4': 'bouquet-loop.mp4',
     'panda-loop.mp4': 'panda-loop.mp4',
   };
+
+  const blobSrcMap = {
+    'video.mp4': 'video.mp4',
+    'roses-loop.mp4': 'roses-loop.mp4',
+    'envelope-open.mp4': 'envelope-open.mp4?v=2',
+    'envelope-slide.mp4': 'envelope-slide.mp4?v=2',
+    'heart-loop.mp4': 'heart-loop.mp4',
+    'bouquet-loop.mp4': 'bouquet-loop.mp4',
+    'panda-loop.mp4': 'panda-loop.mp4',
+  };
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  function revokeBlobFor(name) {
+    const url = blobSrcMap[name];
+    if (typeof url === 'string' && url.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }
+    delete blobSrcMap[name];
+  }
 
   // Estado GSAP de interacción 3D / scrubbing
   const gsapApi = window.gsap || null;
@@ -414,21 +471,30 @@
 
   function getActiveMediaForLayout(mode) {
     if (mode === 'panda') {
-      return pandaVideo.videoWidth ? pandaVideo : video;
+      if (pandaVideo.videoWidth) return pandaVideo;
+      return pandaFrameCache.videoWidth ? pandaFrameCache : video;
     }
     if (mode === 'bouquet') {
-      return bouquetVideo.videoWidth ? bouquetVideo : heartVideo;
+      if (bouquetVideo.videoWidth) return bouquetVideo;
+      return bouquetFrameCache.videoWidth ? bouquetFrameCache : video;
     }
     if (mode === 'heart') {
-      return heartVideo.videoWidth ? heartVideo : video;
+      if (heartVideo.videoWidth) return heartVideo;
+      return heartFrameCache.videoWidth ? heartFrameCache : video;
     }
     if (mode === 'envelope' || mode === 'puzzle') {
       if (phase === 'envelope_opened_ready' || phase === 'heart_puzzle') {
-        return envelopeSlideVideo.videoWidth ? envelopeSlideVideo : envelopeOpenVideo;
+        if (envelopeSlideVideo.videoWidth) return envelopeSlideVideo;
+        return frameCaches.slide.videoWidth ? frameCaches.slide : frameCaches.open;
       }
-      return envelopeOpenVideo.videoWidth ? envelopeOpenVideo : envelopeSlideVideo;
+      if (envelopeOpenVideo.videoWidth) return envelopeOpenVideo;
+      return frameCaches.open.videoWidth ? frameCaches.open : frameCaches.slide;
     }
-    return phase === 'loop' && loopVideo.videoWidth ? loopVideo : video;
+    if (phase === 'loop') {
+      if (loopVideo.videoWidth) return loopVideo;
+      if (loopFrameCache.videoWidth) return loopFrameCache;
+    }
+    return video.videoWidth ? video : loopFrameCache;
   }
 
   function getOptimalDpr(viewW, viewH) {
@@ -763,8 +829,54 @@
   }
 
   /* =========================================================
-     Extractor en RAM de los frames del loop y de la carta (0 bloqueos en iOS/Android)
+     Extractor en RAM a Atlas Sprite-Sheet GPU (1 <canvas> por video: 0 saturación en Android)
      ========================================================= */
+  const blackProbeCanvas = document.createElement('canvas');
+  blackProbeCanvas.width = 16;
+  blackProbeCanvas.height = 16;
+  const blackProbeCtx = blackProbeCanvas.getContext('2d', { willReadFrequently: true });
+
+  function computeAtlasGrid(frameCount, texW, texH) {
+    let bestCols = Math.max(1, Math.ceil(Math.sqrt(frameCount)));
+    let bestRows = Math.ceil(frameCount / bestCols);
+    let bestMaxDim = Math.max(bestCols * texW, bestRows * texH);
+    for (let c = 1; c <= frameCount; c++) {
+      const r = Math.ceil(frameCount / c);
+      const maxDim = Math.max(c * texW, r * texH);
+      if (maxDim < bestMaxDim) {
+        bestMaxDim = maxDim;
+        bestCols = c;
+        bestRows = r;
+      }
+    }
+    return { cols: bestCols, rows: bestRows };
+  }
+
+  function hasCachedFrames(cache) {
+    return !!(cache && cache.atlas && cache.frameCount > 0 && cache.validMask);
+  }
+
+  function findNearestValidFrameIndex(cache, targetIdx) {
+    if (!hasCachedFrames(cache)) return -1;
+    const count = cache.frameCount;
+    const clamped = targetIdx < 0 ? 0 : targetIdx >= count ? count - 1 : targetIdx;
+    if (cache.validMask[clamped]) return clamped;
+    for (let d = 1; d < count; d++) {
+      if (clamped - d >= 0 && cache.validMask[clamped - d]) return clamped - d;
+      if (clamped + d < count && cache.validMask[clamped + d]) return clamped + d;
+    }
+    return -1;
+  }
+
+  function drawCachedFrame(targetCtx, cache, idx, dx, dy, dw, dh) {
+    const useIdx = findNearestValidFrameIndex(cache, idx);
+    if (useIdx < 0) return false;
+    const sx = (useIdx % cache.atlasCols) * cache.texW;
+    const sy = ((useIdx / cache.atlasCols) | 0) * cache.texH;
+    targetCtx.drawImage(cache.atlas, sx, sy, cache.texW, cache.texH, dx, dy, dw, dh);
+    return true;
+  }
+
   function createHiddenExtractor(srcUrl) {
     const extractor = document.createElement('video');
     extractor.src = srcUrl;
@@ -795,17 +907,42 @@
     try {
       mediaEl.pause();
       mediaEl.removeAttribute('src');
+      delete mediaEl.dataset.fallbackLoading;
       mediaEl.load();
     } catch (_) {}
   }
 
-  function isCanvasBlack(c) {
+  function ensureFallbackVideoPlaying(mediaEl, fileKey, resetTime) {
+    if (!mediaEl) return;
     try {
-      const cctx = c.getContext('2d', { willReadFrequently: true });
-      if (!cctx) return false;
-      const data = cctx.getImageData(0, 0, c.width, c.height).data;
+      const targetSrc = blobSrcMap[fileKey] || DIRECT_VIDEO_URL_MAP[fileKey] || fileKey;
+      if (!mediaEl.getAttribute('src') && targetSrc) {
+        mediaEl.src = targetSrc;
+        mediaEl.dataset.fallbackLoading = '1';
+        mediaEl.load();
+      } else if (mediaEl.readyState === 0 && mediaEl.dataset.fallbackLoading !== '1') {
+        mediaEl.dataset.fallbackLoading = '1';
+        mediaEl.load();
+      }
+      if (resetTime && mediaEl.readyState >= 1) {
+        mediaEl.currentTime = 0;
+      }
+      mediaEl.loop = true;
+      const p = mediaEl.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) {}
+  }
+
+  function isAtlasTileBlack(cache, idx) {
+    try {
+      if (!cache || !cache.atlas) return false;
+      const sx = (idx % cache.atlasCols) * cache.texW;
+      const sy = ((idx / cache.atlasCols) | 0) * cache.texH;
+      blackProbeCtx.clearRect(0, 0, 16, 16);
+      blackProbeCtx.drawImage(cache.atlas, sx, sy, cache.texW, cache.texH, 0, 0, 16, 16);
+      const data = blackProbeCtx.getImageData(0, 0, 16, 16).data;
       let maxRgb = 0;
-      for (let i = 0; i < data.length; i += 16) {
+      for (let i = 0; i < data.length; i += 4) {
         if (data[i] > maxRgb) maxRgb = data[i];
         if (data[i + 1] > maxRgb) maxRgb = data[i + 1];
         if (data[i + 2] > maxRgb) maxRgb = data[i + 2];
@@ -827,12 +964,44 @@
     if (cache.extracting) return;
     cache.extracting = true;
 
+    const grid = computeAtlasGrid(frameCount, texW, texH);
+    const atlas = document.createElement('canvas');
+    atlas.width = grid.cols * texW;
+    atlas.height = grid.rows * texH;
+    const atlasCtx = atlas.getContext('2d', { alpha: false });
+    if (!atlasCtx) {
+      cache.extracting = false;
+      if (onProgress) onProgress(1);
+      if (onDone) onDone();
+      return;
+    }
+    atlasCtx.fillStyle = '#000000';
+    atlasCtx.fillRect(0, 0, atlas.width, atlas.height);
+
+    cache.atlas = atlas;
+    cache.atlasCols = grid.cols;
+    cache.atlasRows = grid.rows;
+    cache.texW = texW;
+    cache.texH = texH;
+    cache.frameCount = frameCount;
+    cache.validMask = new Uint8Array(frameCount);
+
     const extractor = createHiddenExtractor(srcUrl);
     let frameIdx = 0;
     let settled = false;
     let started = false;
+    let retriedLoad = false;
     let safetyTimer = null;
     let seekWatchdog = null;
+
+    function copyTile(srcIdx, dstIdx) {
+      const sx = (srcIdx % grid.cols) * texW;
+      const sy = ((srcIdx / grid.cols) | 0) * texH;
+      const dx = (dstIdx % grid.cols) * texW;
+      const dy = ((dstIdx / grid.cols) | 0) * texH;
+      atlasCtx.drawImage(atlas, sx, sy, texW, texH, dx, dy, texW, texH);
+      cache.validMask[dstIdx] = 1;
+    }
 
     function finish() {
       if (settled) return;
@@ -841,23 +1010,29 @@
       window.clearTimeout(seekWatchdog);
       if (!cache.ready) {
         let validCount = 0;
-        let firstValid = null;
+        let firstValidIdx = -1;
         for (let i = 0; i < frameCount; i++) {
-          if (cache.frames[i]) {
+          if (cache.validMask[i]) {
             validCount++;
-            if (!firstValid) firstValid = cache.frames[i];
+            if (firstValidIdx === -1) firstValidIdx = i;
           }
         }
-        if (validCount >= 1 && firstValid) {
-          let lastValid = firstValid;
+        if (validCount >= 1 && firstValidIdx >= 0) {
+          let lastValidIdx = firstValidIdx;
           for (let i = 0; i < frameCount; i++) {
-            if (cache.frames[i]) {
-              lastValid = cache.frames[i];
+            if (cache.validMask[i]) {
+              lastValidIdx = i;
             } else {
-              cache.frames[i] = lastValid;
+              try {
+                copyTile(lastValidIdx, i);
+              } catch (_) {}
             }
           }
           cache.ready = true;
+        } else {
+          cache.atlas = null;
+          cache.validMask = null;
+          cache.frameCount = 0;
         }
       }
       cache.extracting = false;
@@ -872,26 +1047,28 @@
       try {
         const vw = extractor.videoWidth || 16;
         const vh = extractor.videoHeight || 9;
-        const fCanvas = document.createElement('canvas');
-        fCanvas.width = texW;
-        fCanvas.height = texH;
-        const fCtx = fCanvas.getContext('2d', { alpha: false });
+        if (extractor.videoWidth && extractor.videoHeight) {
+          cache.videoWidth = extractor.videoWidth;
+          cache.videoHeight = extractor.videoHeight;
+        }
+        const dx = (idx % grid.cols) * texW;
+        const dy = ((idx / grid.cols) | 0) * texH;
         if (crop) {
-          fCtx.drawImage(
+          atlasCtx.drawImage(
             extractor,
             crop.x * vw,
             crop.y * vh,
             crop.w * vw,
             crop.h * vh,
-            0,
-            0,
+            dx,
+            dy,
             texW,
             texH
           );
         } else {
-          fCtx.drawImage(extractor, 0, 0, texW, texH);
+          atlasCtx.drawImage(extractor, dx, dy, texW, texH);
         }
-        cache.frames[idx] = fCanvas;
+        cache.validMask[idx] = 1;
       } catch (_) {}
     }
 
@@ -922,7 +1099,7 @@
           if (settled || !started) return;
           frameIdx++;
           captureNext();
-        }, 1200);
+        }, 1400);
         extractor.currentTime = t;
       } catch (_) {
         finish();
@@ -932,19 +1109,38 @@
     function startSeeks() {
       if (started || settled) return;
       started = true;
+      if (extractor.videoWidth && extractor.videoHeight) {
+        cache.videoWidth = extractor.videoWidth;
+        cache.videoHeight = extractor.videoHeight;
+      }
       frameIdx = 0;
       captureNext();
     }
 
-    extractor.addEventListener('error', finish, { once: true });
+    extractor.addEventListener('error', () => {
+      if (!started && !retriedLoad && !settled) {
+        retriedLoad = true;
+        window.setTimeout(() => {
+          if (settled || started) return;
+          try {
+            extractor.src = srcUrl;
+            extractor.load();
+          } catch (_) {
+            finish();
+          }
+        }, 150);
+        return;
+      }
+      finish();
+    });
 
     extractor.addEventListener('seeked', () => {
       if (settled) return;
       window.clearTimeout(seekWatchdog);
       seekWatchdog = null;
       captureFrame(frameIdx);
-      if (frameIdx === 1 && cache.frames[0] && isCanvasBlack(cache.frames[0]) && cache.frames[1]) {
-        cache.frames[0] = cache.frames[1];
+      if (frameIdx === 1 && cache.validMask[0] && cache.validMask[1] && isAtlasTileBlack(cache, 0)) {
+        copyTile(1, 0);
       }
       if (onProgress) onProgress((frameIdx + 1) / frameCount);
       frameIdx++;
@@ -962,7 +1158,7 @@
 
   function startLoopFrameExtraction(onDone, onProgress) {
     extractVideoFramesToCache({
-      srcUrl: blobSrcMap['roses-loop.mp4'],
+      srcUrl: blobSrcMap['roses-loop.mp4'] || DIRECT_VIDEO_URL_MAP['roses-loop.mp4'],
       cache: loopFrameCache,
       frameCount: LOOP_FRAME_COUNT,
       texW: LOOP_TEX_W,
@@ -976,21 +1172,20 @@
     });
   }
 
-  function getLiveLoopFrameCanvas(nowMs) {
-    if (!loopFrameCache.ready || loopFrameCache.frames.length === 0) return null;
+  function getLiveLoopFrameIndex(nowMs) {
+    if (!loopFrameCache.ready || !hasCachedFrames(loopFrameCache)) return -1;
     if (!loopStartWallMs) loopStartWallMs = nowMs;
     const durMs = loopFrameCache.durationMs || 5950;
     const elapsed = (nowMs - loopStartWallMs) % durMs;
-    const idx = Math.min(
-      loopFrameCache.frames.length - 1,
-      Math.floor((elapsed / durMs) * loopFrameCache.frames.length)
+    return Math.min(
+      loopFrameCache.frameCount - 1,
+      Math.floor((elapsed / durMs) * loopFrameCache.frameCount)
     );
-    return { canvas: loopFrameCache.frames[idx], idx };
   }
 
   function startHeartFrameExtraction(onDone, onProgress) {
     extractVideoFramesToCache({
-      srcUrl: blobSrcMap['heart-loop.mp4'],
+      srcUrl: blobSrcMap['heart-loop.mp4'] || DIRECT_VIDEO_URL_MAP['heart-loop.mp4'],
       cache: heartFrameCache,
       frameCount: HEART_FRAME_COUNT,
       texW: 200,
@@ -1006,19 +1201,19 @@
 
   function renderCachedLoop(cache, fallbackMedia, startWallMs, cachePrefix, defaultDurMs, nowMs, force, brightness) {
     const light = brightness === undefined ? 1 : clamp01(brightness);
-    if (cache.ready && cache.frames.length > 0) {
+    if (cache.ready && hasCachedFrames(cache)) {
       const durMs = cache.durationMs || defaultDurMs;
       const elapsed = (nowMs - startWallMs) % durMs;
       const idx = Math.min(
-        cache.frames.length - 1,
-        Math.floor((elapsed / durMs) * cache.frames.length)
+        cache.frameCount - 1,
+        Math.floor((elapsed / durMs) * cache.frameCount)
       );
       const { cols, rows } = layout;
       if (cols === 0 || rows === 0) return false;
       const renderKey = `${cachePrefix}|${cols}x${rows}|${idx}|${light.toFixed(3)}`;
       if (!force && renderKey === lastRenderKey) return true;
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(cache.frames[idx], 0, 0, cols, rows);
+      if (!drawCachedFrame(offCtx, cache, idx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
       drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer, light);
       lastRenderKey = renderKey;
@@ -1047,7 +1242,7 @@
 
   function startBouquetFrameExtraction(onDone, onProgress) {
     extractVideoFramesToCache({
-      srcUrl: blobSrcMap['bouquet-loop.mp4'],
+      srcUrl: blobSrcMap['bouquet-loop.mp4'] || DIRECT_VIDEO_URL_MAP['bouquet-loop.mp4'],
       cache: bouquetFrameCache,
       frameCount: BOUQUET_FRAME_COUNT,
       texW: 220,
@@ -1068,7 +1263,7 @@
 
   function startPandaFrameExtraction(onDone, onProgress) {
     extractVideoFramesToCache({
-      srcUrl: blobSrcMap['panda-loop.mp4'],
+      srcUrl: blobSrcMap['panda-loop.mp4'] || DIRECT_VIDEO_URL_MAP['panda-loop.mp4'],
       cache: pandaFrameCache,
       frameCount: PANDA_FRAME_COUNT,
       texW: 240,
@@ -1277,18 +1472,18 @@
   }
 
   function renderRosesLoop(nowMs, force) {
-    // Prioriza loopVideo nativo desde Blob RAM a 24 FPS completos; usa caché solo si está pausado/bloqueado
-    if (loopVideo.readyState >= 2 && !loopVideo.paused) {
+    // En móvil prioriza Atlas Sprite-Sheet en RAM (0 MediaCodec activos); en escritorio prioriza loopVideo nativo a 24 FPS
+    if (!IS_MOBILE_VIEW && loopVideo.readyState >= 2 && !loopVideo.paused) {
       return renderMediaAscii(loopVideo, null, 0, force);
     }
-    const cached = getLiveLoopFrameCanvas(nowMs);
-    if (cached && cached.canvas) {
+    const cachedIdx = getLiveLoopFrameIndex(nowMs);
+    if (cachedIdx >= 0) {
       const { cols, rows } = layout;
       if (cols === 0 || rows === 0) return false;
-      const renderKey = `loop-cache|${cols}x${rows}|${cached.idx}`;
+      const renderKey = `loop-cache|${cols}x${rows}|${cachedIdx}`;
       if (!force && renderKey === lastRenderKey) return true;
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(cached.canvas, 0, 0, cols, rows);
+      if (!drawCachedFrame(offCtx, loopFrameCache, cachedIdx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
       drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
       lastRenderKey = renderKey;
@@ -1298,20 +1493,20 @@
   }
 
   function renderBloomCrossfade(nowMs, blendAlpha) {
-    if (blendAlpha <= 0 || (loopVideo.readyState >= 2 && !loopVideo.paused)) {
+    if (blendAlpha <= 0 || (!IS_MOBILE_VIEW && loopVideo.readyState >= 2 && !loopVideo.paused)) {
       return renderMediaAscii(video, loopVideo, blendAlpha, false);
     }
-    const cached = getLiveLoopFrameCanvas(nowMs);
-    if (cached && cached.canvas) {
+    const cachedIdx = getLiveLoopFrameIndex(nowMs);
+    if (cachedIdx >= 0) {
       const { cols, rows, crop } = layout;
       if (cols === 0 || rows === 0 || video.readyState < 2) return false;
-      const renderKey = `bloom-xfade|${cols}x${rows}|${video.currentTime.toFixed(3)}|${cached.idx}:${blendAlpha.toFixed(2)}`;
+      const renderKey = `bloom-xfade|${cols}x${rows}|${video.currentTime.toFixed(3)}|${cachedIdx}:${blendAlpha.toFixed(2)}`;
       if (renderKey === lastRenderKey) return true;
       offCtx.clearRect(0, 0, cols, rows);
       drawCroppedVideo(offCtx, video, cols, rows, crop, 1);
       offCtx.save();
       offCtx.globalAlpha = blendAlpha;
-      offCtx.drawImage(cached.canvas, 0, 0, cols, rows);
+      drawCachedFrame(offCtx, loopFrameCache, cachedIdx, 0, 0, cols, rows);
       offCtx.restore();
       computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
       drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
@@ -1362,28 +1557,14 @@
     if (!force && drawKey === lastScrubDrawKey) return true;
 
     const cache = frameCaches[type];
-    let frameSource = cache.frames[frameIdx];
-    if (!frameSource && cache.frames.length > 0) {
-      // Usa el frame extraído más cercano si aún está terminando la precarga
-      for (let d = 1; d < SCRUB_FRAME_COUNT; d++) {
-        if (cache.frames[frameIdx - d]) {
-          frameSource = cache.frames[frameIdx - d];
-          break;
-        }
-        if (cache.frames[frameIdx + d]) {
-          frameSource = cache.frames[frameIdx + d];
-          break;
-        }
-      }
-    }
-
-    if (frameSource) {
+    if (hasCachedFrames(cache)) {
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(frameSource, 0, 0, cols, rows);
-      computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
-      drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
-      lastScrubDrawKey = drawKey;
-      return true;
+      if (drawCachedFrame(offCtx, cache, frameIdx, 0, 0, cols, rows)) {
+        computeAsciiFromOffscreen(layout, lumBuffer, colorR, colorG, colorB, charBuffer);
+        drawAsciiBuffers(layout, colorR, colorG, colorB, charBuffer);
+        lastScrubDrawKey = drawKey;
+        return true;
+      }
     }
 
     // Fallback directo al video si aún no hay frames extraídos
@@ -1428,7 +1609,7 @@
   }
 
   function buildEnvelopeTargetCache() {
-    if (envelopeOpenVideo.readyState < 2 && frameCaches.open.frames.length === 0) return null;
+    if (envelopeOpenVideo.readyState < 2 && !hasCachedFrames(frameCaches.open)) return null;
     const envLayout = buildLayoutForMode('envelope');
     const { cols, rows, crop } = envLayout;
     const total = cols * rows;
@@ -1442,9 +1623,7 @@
     offscreen.width = cols;
     offscreen.height = rows;
     offCtx.clearRect(0, 0, cols, rows);
-    if (frameCaches.open.frames[0]) {
-      offCtx.drawImage(frameCaches.open.frames[0], 0, 0, cols, rows);
-    } else {
+    if (!drawCachedFrame(offCtx, frameCaches.open, 0, 0, 0, cols, rows)) {
       drawCroppedVideo(offCtx, envelopeOpenVideo, cols, rows, crop, 1);
     }
     computeAsciiFromOffscreen(envLayout, eLum, eR, eG, eB, eChars);
@@ -1497,8 +1676,8 @@
     if (!morphRosesLayout) return;
     const { cols, rows, crop } = morphRosesLayout;
 
-    // Prioriza loopVideo nativo a 24 FPS si está corriendo
-    const roseMedia = (loopVideo.readyState >= 2 && !loopVideo.paused) ? loopVideo : null;
+    // En escritorio prioriza loopVideo nativo a 24 FPS; en móvil usa Atlas Sprite-Sheet en RAM
+    const roseMedia = !IS_MOBILE_VIEW && loopVideo.readyState >= 2 && !loopVideo.paused ? loopVideo : null;
     if (roseMedia) {
       const sampleKey = `${roseMedia.id}:${roseMedia.currentTime.toFixed(3)}`;
       if (!force && sampleKey === lastMorphRoseKey) return;
@@ -1513,16 +1692,16 @@
       return;
     }
 
-    const cached = getLiveLoopFrameCanvas(nowMs || performance.now());
-    if (cached && cached.canvas) {
-      const sampleKey = `loop-cache:${cached.idx}`;
+    const cachedIdx = getLiveLoopFrameIndex(nowMs || performance.now());
+    if (cachedIdx >= 0) {
+      const sampleKey = `loop-cache:${cachedIdx}`;
       if (!force && sampleKey === lastMorphRoseKey) return;
       if (offscreen.width !== cols || offscreen.height !== rows) {
         offscreen.width = cols;
         offscreen.height = rows;
       }
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(cached.canvas, 0, 0, cols, rows);
+      drawCachedFrame(offCtx, loopFrameCache, cachedIdx, 0, 0, cols, rows);
       computeAsciiFromOffscreen(morphRosesLayout, morphRoseLum, morphRoseR, morphRoseG, morphRoseB, morphRoseChars);
       lastMorphRoseKey = sampleKey;
       return;
@@ -1546,31 +1725,15 @@
     if (!morphHeartLayout) return false;
     const { cols, rows, crop } = morphHeartLayout;
 
-    // Prioriza heartVideo nativo en reproducción continua
-    const liveHeart = heartVideo.readyState >= 2 && !heartVideo.paused ? heartVideo : null;
-    if (liveHeart) {
-      const sampleKey = `${liveHeart.id}:${liveHeart.currentTime.toFixed(3)}`;
-      if (!force && sampleKey === lastMorphHeartKey) return true;
-      if (offscreen.width !== cols || offscreen.height !== rows) {
-        offscreen.width = cols;
-        offscreen.height = rows;
-      }
-      offCtx.clearRect(0, 0, cols, rows);
-      drawCroppedVideo(offCtx, liveHeart, cols, rows, crop, 1);
-      computeAsciiFromOffscreen(morphHeartLayout, morphHeartLum, morphHeartR, morphHeartG, morphHeartB, morphHeartChars);
-      lastMorphHeartKey = sampleKey;
-      return true;
-    }
-
-    // Respaldo en RAM desde heartFrameCache si autoplay nativo está pausado
-    if (heartFrameCache.ready && heartFrameCache.frames.length > 0) {
+    // Prioriza Atlas Sprite-Sheet en RAM (0 contención de decodificador en Android/iOS)
+    if (heartFrameCache.ready && hasCachedFrames(heartFrameCache)) {
       const refMs = nowMs || performance.now();
       if (!heartStartWallMs) heartStartWallMs = refMs;
       const durMs = heartFrameCache.durationMs || 5950;
       const elapsed = (refMs - heartStartWallMs) % durMs;
       const idx = Math.min(
-        heartFrameCache.frames.length - 1,
-        Math.floor((elapsed / durMs) * heartFrameCache.frames.length)
+        heartFrameCache.frameCount - 1,
+        Math.floor((elapsed / durMs) * heartFrameCache.frameCount)
       );
       const sampleKey = `heart-cache:${idx}`;
       if (!force && sampleKey === lastMorphHeartKey) return true;
@@ -1579,7 +1742,7 @@
         offscreen.height = rows;
       }
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(heartFrameCache.frames[idx], 0, 0, cols, rows);
+      if (!drawCachedFrame(offCtx, heartFrameCache, idx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(morphHeartLayout, morphHeartLum, morphHeartR, morphHeartG, morphHeartB, morphHeartChars);
       lastMorphHeartKey = sampleKey;
       return true;
@@ -1606,14 +1769,14 @@
     if (!morphBouquetLayout) return false;
     const { cols, rows, crop } = morphBouquetLayout;
 
-    if (bouquetFrameCache.ready && bouquetFrameCache.frames.length > 0) {
+    if (bouquetFrameCache.ready && hasCachedFrames(bouquetFrameCache)) {
       const refMs = nowMs || performance.now();
       if (!bouquetStartWallMs) bouquetStartWallMs = refMs;
       const durMs = bouquetFrameCache.durationMs || 4950;
       const elapsed = (refMs - bouquetStartWallMs) % durMs;
       const idx = Math.min(
-        bouquetFrameCache.frames.length - 1,
-        Math.floor((elapsed / durMs) * bouquetFrameCache.frames.length)
+        bouquetFrameCache.frameCount - 1,
+        Math.floor((elapsed / durMs) * bouquetFrameCache.frameCount)
       );
       const sampleKey = `bouquet-cache:${idx}`;
       if (!force && sampleKey === lastMorphBouquetKey) return true;
@@ -1622,7 +1785,7 @@
         offscreen.height = rows;
       }
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(bouquetFrameCache.frames[idx], 0, 0, cols, rows);
+      if (!drawCachedFrame(offCtx, bouquetFrameCache, idx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(morphBouquetLayout, morphBouquetLum, morphBouquetR, morphBouquetG, morphBouquetB, morphBouquetChars);
       lastMorphBouquetKey = sampleKey;
       return true;
@@ -1649,14 +1812,14 @@
     if (!morphPandaLayout) return false;
     const { cols, rows, crop } = morphPandaLayout;
 
-    if (pandaFrameCache.ready && pandaFrameCache.frames.length > 0) {
+    if (pandaFrameCache.ready && hasCachedFrames(pandaFrameCache)) {
       const refMs = nowMs || performance.now();
       if (!pandaStartWallMs) pandaStartWallMs = refMs;
       const durMs = pandaFrameCache.durationMs || 4950;
       const elapsed = (refMs - pandaStartWallMs) % durMs;
       const idx = Math.min(
-        pandaFrameCache.frames.length - 1,
-        Math.floor((elapsed / durMs) * pandaFrameCache.frames.length)
+        pandaFrameCache.frameCount - 1,
+        Math.floor((elapsed / durMs) * pandaFrameCache.frameCount)
       );
       const sampleKey = `panda-cache:${idx}`;
       if (!force && sampleKey === lastMorphPandaKey) return true;
@@ -1665,7 +1828,7 @@
         offscreen.height = rows;
       }
       offCtx.clearRect(0, 0, cols, rows);
-      offCtx.drawImage(pandaFrameCache.frames[idx], 0, 0, cols, rows);
+      if (!drawCachedFrame(offCtx, pandaFrameCache, idx, 0, 0, cols, rows)) return false;
       computeAsciiFromOffscreen(morphPandaLayout, morphPandaLum, morphPandaR, morphPandaG, morphPandaB, morphPandaChars);
       lastMorphPandaKey = sampleKey;
       return true;
@@ -1741,10 +1904,8 @@
 
     const minFs = Math.round(Math.min(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
     const maxFs = Math.round(Math.max(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
-      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
-      ctx.fillText(' .,:;-=+*#%@/|\\', -200, -200);
-    }
+    warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\');
+    resetMorphBuckets();
 
     const cx = rosesLayout.viewW * 0.5;
     const cy = rosesLayout.viewH * 0.5;
@@ -1810,6 +1971,15 @@
 
   function renderSymbolReorderMorph(nowMs) {
     if (!morphPrepared && !prepareSymbolMorph(morphDirection)) {
+      if (nowMs - morphWaitStartMs > 2200) {
+        if (morphDirection === 'to_envelope') {
+          loopVideo.pause();
+          enterEnvelopeReadyState();
+        } else {
+          enterRosesLoopFromBack();
+        }
+        return;
+      }
       renderRosesLoop(nowMs, false);
       return;
     }
@@ -1915,7 +2085,8 @@
       ctx.fillStyle = COLOR_LUT_5[key];
       let pIdx = morphBucketHead[key];
       morphBucketHead[key] = -1;
-      while (pIdx !== -1) {
+      let guard = count + 1;
+      while (pIdx !== -1 && guard-- > 0) {
         ctx.fillText(morphCh[pIdx], morphX[pIdx], morphY[pIdx]);
         pIdx = morphNext[pIdx];
       }
@@ -1963,7 +2134,7 @@
       offscreen.width = layout.cols;
       offscreen.height = layout.rows;
     }
-    renderHeartPuzzle(performance.now());
+    renderHeartPuzzle(performance.now(), true);
 
     const srcPivotX = puzzleGeom.slotCx;
     const srcPivotY = puzzleGeom.slotCy;
@@ -2006,10 +2177,8 @@
 
     const minFs = Math.round(Math.min(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
     const maxFs = Math.round(Math.max(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
-      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
-      ctx.fillText(' .,:;-=+*#%@/|\\', -200, -200);
-    }
+    warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\');
+    resetMorphBuckets();
 
     let maxSrcDist = 1;
     for (let i = 0; i < srcList.length; i++) {
@@ -2093,12 +2262,10 @@
   function renderHeartMorph(nowMs) {
     if (!morphPrepared) {
       if (!prepareHeartMorph()) {
-        if (!heartFrameCache.ready && heartVideo.readyState === 0) {
-          heartVideo.load();
-          const hp = heartVideo.play();
-          if (hp && typeof hp.catch === 'function') hp.catch(() => {});
+        if (!heartFrameCache.ready && heartVideo.readyState < 2) {
+          ensureFallbackVideoPlaying(heartVideo, 'heart-loop.mp4', false);
         }
-        if (nowMs - morphWaitStartMs > 2800) {
+        if (nowMs - morphWaitStartMs > 2200) {
           enterHeartScene(true);
         }
         return;
@@ -2225,7 +2392,8 @@
       ctx.fillStyle = COLOR_LUT_5[key];
       let pIdx = morphBucketHead[key];
       morphBucketHead[key] = -1;
-      while (pIdx !== -1) {
+      let guard = count + 1;
+      while (pIdx !== -1 && guard-- > 0) {
         ctx.fillText(morphCh[pIdx], morphX[pIdx], morphY[pIdx]);
         pIdx = morphNext[pIdx];
       }
@@ -2309,10 +2477,8 @@
 
     const minFs = Math.round(Math.min(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
     const maxFs = Math.round(Math.max(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
-      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
-      ctx.fillText(' .,:;-=+*#%@/|\\', -200, -200);
-    }
+    warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\');
+    resetMorphBuckets();
 
     let maxSrcDist = 1;
     for (let i = 0; i < srcList.length; i++) {
@@ -2386,12 +2552,10 @@
 
   function renderBouquetMorph(nowMs) {
     if (!morphPrepared && !prepareBouquetMorph()) {
-      if (!bouquetFrameCache.ready && bouquetVideo.readyState === 0) {
-        bouquetVideo.load();
-        const bp = bouquetVideo.play();
-        if (bp && typeof bp.catch === 'function') bp.catch(() => {});
+      if (!bouquetFrameCache.ready && bouquetVideo.readyState < 2) {
+        ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', false);
       }
-      if (nowMs - morphWaitStartMs > 2800) {
+      if (nowMs - morphWaitStartMs > 2200) {
         enterBouquetScene(true);
         return;
       }
@@ -2521,7 +2685,8 @@
       ctx.fillStyle = COLOR_LUT_5[key];
       let pIdx = morphBucketHead[key];
       morphBucketHead[key] = -1;
-      while (pIdx !== -1) {
+      let guard = count + 1;
+      while (pIdx !== -1 && guard-- > 0) {
         ctx.fillText(morphCh[pIdx], morphX[pIdx], morphY[pIdx]);
         pIdx = morphNext[pIdx];
       }
@@ -2605,10 +2770,8 @@
 
     const minFs = Math.round(Math.min(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
     const maxFs = Math.round(Math.max(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
-      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
-      ctx.fillText(' .,:;-=+*#%@/|\\', -200, -200);
-    }
+    warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\');
+    resetMorphBuckets();
 
     let maxSrcDist = 1;
     for (let i = 0; i < srcList.length; i++) {
@@ -2682,12 +2845,10 @@
 
   function renderPandaMorph(nowMs) {
     if (!morphPrepared && !preparePandaMorph()) {
-      if (!pandaFrameCache.ready && pandaVideo.readyState === 0) {
-        pandaVideo.load();
-        const pp = pandaVideo.play();
-        if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+      if (!pandaFrameCache.ready && pandaVideo.readyState < 2) {
+        ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', false);
       }
-      if (nowMs - morphWaitStartMs > 2800) {
+      if (nowMs - morphWaitStartMs > 2200) {
         enterPandaScene(true);
         return;
       }
@@ -2817,7 +2978,8 @@
       ctx.fillStyle = COLOR_LUT_5[key];
       let pIdx = morphBucketHead[key];
       morphBucketHead[key] = -1;
-      while (pIdx !== -1) {
+      let guard = count + 1;
+      while (pIdx !== -1 && guard-- > 0) {
         ctx.fillText(morphCh[pIdx], morphX[pIdx], morphY[pIdx]);
         pIdx = morphNext[pIdx];
       }
@@ -2897,10 +3059,8 @@
 
     const minFs = Math.round(Math.min(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
     const maxFs = Math.round(Math.max(morphStartFontSize, morphEndFontSize) * 2) * 0.5;
-    for (let fs = minFs; fs <= maxFs + 0.01; fs += 0.5) {
-      ctx.font = `600 ${fs}px ${FONT_FAMILY}`;
-      ctx.fillText(' .,:;-=+*#%@/|\\0123456789:', -200, -200);
-    }
+    warmFontRange(minFs, maxFs, ' .,:;-=+*#%@/|\\0123456789:');
+    resetMorphBuckets();
 
     let maxSrcDist = 1;
     for (let i = 0; i < srcList.length; i++) {
@@ -2974,6 +3134,10 @@
 
   function renderCounterMorph(nowMs) {
     if (!morphPrepared && !prepareCounterMorph()) {
+      if (nowMs - morphWaitStartMs > 2200) {
+        enterCounterScene();
+        return;
+      }
       renderPandaLoop(nowMs, false, 1);
       return;
     }
@@ -3098,7 +3262,8 @@
       ctx.fillStyle = COLOR_LUT_5[key];
       let pIdx = morphBucketHead[key];
       morphBucketHead[key] = -1;
-      while (pIdx !== -1) {
+      let guard = count + 1;
+      while (pIdx !== -1 && guard-- > 0) {
         ctx.fillText(morphCh[pIdx], morphX[pIdx], morphY[pIdx]);
         pIdx = morphNext[pIdx];
       }
@@ -3178,12 +3343,18 @@
   function activateLoopVideo(nowMs) {
     if (phase !== 'bloom') return;
     phase = 'loop';
-    video.pause();
+    if (IS_MOBILE_VIEW) {
+      releaseVideoElement(video);
+      revokeBlobFor('video.mp4');
+    } else {
+      video.pause();
+    }
     if (!loopStartWallMs) loopStartWallMs = nowMs || performance.now();
-    if (loopVideo.paused) {
-      loopVideo.currentTime = 0;
-      const p = loopVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+    if (IS_MOBILE_VIEW && loopFrameCache.ready) {
+      releaseVideoElement(loopVideo);
+      revokeBlobFor('roses-loop.mp4');
+    } else if (loopVideo.paused) {
+      ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', true);
     }
     showEnterButton();
   }
@@ -3192,9 +3363,8 @@
     phase = 'loop';
     reset3DTilt();
     updateLayout('roses');
-    if (loopVideo.paused) {
-      const p = loopVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+    if ((!IS_MOBILE_VIEW || !loopFrameCache.ready) && loopVideo.paused) {
+      ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', false);
     }
     renderRosesLoop(performance.now(), true);
     hideBackButton();
@@ -3327,8 +3497,8 @@
     };
   }
 
-  function renderHeartPuzzle(nowMs) {
-    if (phase !== 'heart_puzzle' || !puzzleGeom) return;
+  function renderHeartPuzzle(nowMs, forMorphCapture) {
+    if ((!forMorphCapture && phase !== 'heart_puzzle') || !puzzleGeom) return;
     const { cols, rows, cellW, cellH, offsetX, offsetY, viewW, viewH } = layout;
     if (cols === 0 || rows === 0) return;
 
@@ -3354,12 +3524,9 @@
       const envGw = envRect.w / cellW;
       const envGh = envRect.h / cellH;
       const lastIdx = SCRUB_FRAME_COUNT - 1;
-      const envLastFrame = frameCaches.slide.frames[lastIdx];
 
       offCtx.globalAlpha = 1 - swapT;
-      if (envLastFrame) {
-        offCtx.drawImage(envLastFrame, envGx, envGy, envGw, envGh);
-      } else if (envelopeSlideVideo.readyState >= 2) {
+      if (!drawCachedFrame(offCtx, frameCaches.slide, lastIdx, envGx, envGy, envGw, envGh) && envelopeSlideVideo.readyState >= 2) {
         const vw = envelopeSlideVideo.videoWidth || 16;
         const vh = envelopeSlideVideo.videoHeight || 9;
         offCtx.drawImage(
@@ -3559,12 +3726,14 @@
           duration: 0.52,
           stagger: 0.048,
           ease: 'power2.out',
+          clearProps: 'filter,transform',
         }
       );
     } else {
       words.forEach((el) => {
         el.style.opacity = '1';
-        el.style.filter = 'blur(0px)';
+        el.style.filter = '';
+        el.style.transform = '';
       });
     }
   }
@@ -3592,14 +3761,8 @@
 
     updateLayout('heart');
     if (!heartFrameCache.ready && (!keepPlaying || heartVideo.paused)) {
-      if (heartVideo.readyState === 0) heartVideo.load();
-      if (!keepPlaying) {
-        heartVideo.currentTime = 0;
-        heartStartWallMs = performance.now();
-      }
-      heartVideo.loop = true;
-      const p = heartVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!keepPlaying) heartStartWallMs = performance.now();
+      ensureFallbackVideoPlaying(heartVideo, 'heart-loop.mp4', !keepPlaying);
     }
 
     heartRevealState.light = 1;
@@ -3623,15 +3786,8 @@
     updateLayout('bouquet');
     if (!bouquetFrameCache.ready && (!keepPlaying || bouquetVideo.paused)) {
       if (IS_MOBILE_VIEW) releaseVideoElement(heartVideo);
-      if (!bouquetVideo.src && blobSrcMap['bouquet-loop.mp4']) bouquetVideo.src = blobSrcMap['bouquet-loop.mp4'];
-      if (bouquetVideo.readyState === 0) bouquetVideo.load();
-      if (!keepPlaying) {
-        bouquetVideo.currentTime = 0;
-        bouquetStartWallMs = performance.now();
-      }
-      bouquetVideo.loop = true;
-      const p = bouquetVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!keepPlaying) bouquetStartWallMs = performance.now();
+      ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', !keepPlaying);
     }
 
     renderBouquetLoop(performance.now(), true, 1);
@@ -3666,15 +3822,8 @@
     updateLayout('panda');
     if (!pandaFrameCache.ready && (!keepPlaying || pandaVideo.paused)) {
       if (IS_MOBILE_VIEW) releaseVideoElement(bouquetVideo);
-      if (!pandaVideo.src && blobSrcMap['panda-loop.mp4']) pandaVideo.src = blobSrcMap['panda-loop.mp4'];
-      if (pandaVideo.readyState === 0) pandaVideo.load();
-      if (!keepPlaying) {
-        pandaVideo.currentTime = 0;
-        pandaStartWallMs = performance.now();
-      }
-      pandaVideo.loop = true;
-      const p = pandaVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!keepPlaying) pandaStartWallMs = performance.now();
+      ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', !keepPlaying);
     }
 
     renderPandaLoop(performance.now(), true, 1);
@@ -3722,6 +3871,7 @@
     window.clearTimeout(counterHintTimer);
     morphPrepared = false;
     morphParticles = [];
+    morphWaitStartMs = performance.now();
     prepareCounterMorph();
     phase = 'counter_morphing';
   }
@@ -3776,14 +3926,10 @@
 
     // TODO: Reproducir aquí el efecto de sonido cuando el corazón encaje en la silueta
 
-    // Arranca heartStartWallMs en el gesto del usuario; solo usa <video> si el caché en RAM no está listo
+    // Arranca heartStartWallMs en el gesto del usuario; solo usa <video> si el Atlas en RAM no está listo
     heartStartWallMs = performance.now();
     if (!heartFrameCache.ready) {
-      if (heartVideo.readyState === 0) heartVideo.load();
-      heartVideo.currentTime = 0;
-      heartVideo.loop = true;
-      const hp = heartVideo.play();
-      if (hp && typeof hp.catch === 'function') hp.catch(() => {});
+      ensureFallbackVideoPlaying(heartVideo, 'heart-loop.mp4', true);
     }
 
     if (gsapApi) {
@@ -4000,10 +4146,10 @@
       crossfadeStarted = true;
       crossfadeStartWallMs = nowMs;
       loopStartWallMs = nowMs;
-      loopVideo.currentTime = 0;
-      loopVideo.playbackRate = 1.0;
-      const p = loopVideo.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!IS_MOBILE_VIEW || !loopFrameCache.ready) {
+        ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', true);
+        loopVideo.playbackRate = 1.0;
+      }
       showEnterButton();
     }
 
@@ -4038,7 +4184,10 @@
   }
 
   function tick(nowMs) {
-    if (!document.hidden) {
+    rafId = requestAnimationFrame(tick);
+    if (document.hidden) return;
+
+    try {
       if (phase === 'bloom_ready') {
         renderMediaAscii(video, null, 0, false);
       } else if (phase === 'bloom') {
@@ -4074,13 +4223,15 @@
           updateEnvelopeFloat(nowMs);
         }
       }
-    }
-
-    rafId = requestAnimationFrame(tick);
+    } catch (_) {}
   }
 
-  function primeVideoElement(mediaEl) {
+  function primeVideoElement(mediaEl, fileKey) {
     try {
+      const targetSrc = fileKey ? (blobSrcMap[fileKey] || DIRECT_VIDEO_URL_MAP[fileKey] || fileKey) : null;
+      if (targetSrc && !mediaEl.getAttribute('src')) {
+        mediaEl.src = targetSrc;
+      }
       if (mediaEl.readyState >= 2) {
         mediaEl.pause();
         if (mediaEl.currentTime > 0.04) mediaEl.currentTime = 0;
@@ -4103,24 +4254,32 @@
     morphDirection = direction;
     morphPrepared = false;
     morphParticles = [];
+    morphWaitStartMs = performance.now();
     reset3DTilt();
 
     if (direction === 'to_envelope') {
-      if (phase === 'bloom') video.pause();
-      if (!loopFrameCache.ready && loopVideo.paused) {
-        const p = loopVideo.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (phase === 'bloom') {
+        if (IS_MOBILE_VIEW) {
+          releaseVideoElement(video);
+          revokeBlobFor('video.mp4');
+        } else {
+          video.pause();
+        }
       }
-      if (!frameCaches.open.ready) primeVideoElement(envelopeOpenVideo);
-      if (!frameCaches.slide.ready) primeVideoElement(envelopeSlideVideo);
-      if (!heartFrameCache.ready) primeVideoElement(heartVideo);
-      if (!bouquetFrameCache.ready) primeVideoElement(bouquetVideo);
-      if (!pandaFrameCache.ready) primeVideoElement(pandaVideo);
-      if (!frameCaches.open.ready && !frameCaches.open.extracting) {
-        startFrameExtraction(blobSrcMap['envelope-open.mp4'], 'open');
+      if ((!IS_MOBILE_VIEW || !loopFrameCache.ready) && loopVideo.paused) {
+        ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', false);
       }
-      if (!frameCaches.slide.ready && !frameCaches.slide.extracting) {
-        startFrameExtraction(blobSrcMap['envelope-slide.mp4'], 'slide');
+      if (!frameCaches.open.ready) {
+        primeVideoElement(envelopeOpenVideo, 'envelope-open.mp4');
+        if (!frameCaches.open.extracting) {
+          startFrameExtraction(blobSrcMap['envelope-open.mp4'] || DIRECT_VIDEO_URL_MAP['envelope-open.mp4'], 'open');
+        }
+      }
+      if (!frameCaches.slide.ready) {
+        primeVideoElement(envelopeSlideVideo, 'envelope-slide.mp4');
+        if (!frameCaches.slide.extracting) {
+          startFrameExtraction(blobSrcMap['envelope-slide.mp4'] || DIRECT_VIDEO_URL_MAP['envelope-slide.mp4'], 'slide');
+        }
       }
       if (!heartFrameCache.ready && !heartFrameCache.extracting) {
         startHeartFrameExtraction();
@@ -4135,9 +4294,8 @@
       hideActionHint();
       hideBackButton();
     } else {
-      if (!loopFrameCache.ready && loopVideo.paused) {
-        const p = loopVideo.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+      if ((!IS_MOBILE_VIEW || !loopFrameCache.ready) && loopVideo.paused) {
+        ensureFallbackVideoPlaying(loopVideo, 'roses-loop.mp4', false);
       }
       hideActionHint();
       hideBackButton();
@@ -4248,15 +4406,17 @@
     stage.classList.remove('is-dragging');
     hideActionHint();
 
-    // Desbloquea loopVideo en paralelo dentro del mismo gesto del usuario
-    const unlockLoop = loopVideo.play();
-    if (unlockLoop && typeof unlockLoop.then === 'function') {
-      unlockLoop.then(() => {
-        if (phase === 'bloom' && !crossfadeStarted) {
-          loopVideo.pause();
-          loopVideo.currentTime = 0;
-        }
-      }).catch(() => {});
+    // Solo desbloquea loopVideo en el gesto del usuario si no usamos Atlas en RAM (escritorio o fallback)
+    if (!IS_MOBILE_VIEW || !loopFrameCache.ready) {
+      const unlockLoop = loopVideo.play();
+      if (unlockLoop && typeof unlockLoop.then === 'function') {
+        unlockLoop.then(() => {
+          if (phase === 'bloom' && !crossfadeStarted) {
+            loopVideo.pause();
+            loopVideo.currentTime = 0;
+          }
+        }).catch(() => {});
+      }
     }
 
     if (video.currentTime > 0.08) {
@@ -4300,7 +4460,7 @@
   }
 
   video.addEventListener('canplaythrough', () => {
-    if (loopVideo.readyState === 0) {
+    if ((!IS_MOBILE_VIEW || !loopFrameCache.ready) && loopVideo.readyState === 0) {
       loopVideo.load();
     }
   }, { once: true });
@@ -4473,10 +4633,8 @@
       if (pt.x <= vw * 0.56) {
         bouquetStartWallMs = performance.now();
         if (!bouquetFrameCache.ready) {
-          bouquetVideo.currentTime = 0;
-          bouquetVideo.loop = true;
-          const bp = bouquetVideo.play();
-          if (bp && typeof bp.catch === 'function') bp.catch(() => {});
+          if (IS_MOBILE_VIEW) releaseVideoElement(heartVideo);
+          ensureFallbackVideoPlaying(bouquetVideo, 'bouquet-loop.mp4', true);
         }
         startBouquetMorphTransition();
       }
@@ -4489,10 +4647,8 @@
       if (pt.x <= vw * 0.56) {
         pandaStartWallMs = performance.now();
         if (!pandaFrameCache.ready) {
-          pandaVideo.currentTime = 0;
-          pandaVideo.loop = true;
-          const pp = pandaVideo.play();
-          if (pp && typeof pp.catch === 'function') pp.catch(() => {});
+          if (IS_MOBILE_VIEW) releaseVideoElement(bouquetVideo);
+          ensureFallbackVideoPlaying(pandaVideo, 'panda-loop.mp4', true);
         }
         startPandaMorphTransition();
       }
@@ -4837,14 +4993,11 @@
       })
     ).then(async () => {
       video.src = blobSrcMap['video.mp4'];
-      loopVideo.src = blobSrcMap['roses-loop.mp4'];
-      envelopeOpenVideo.src = blobSrcMap['envelope-open.mp4'];
-      envelopeSlideVideo.src = blobSrcMap['envelope-slide.mp4'];
-      heartVideo.src = blobSrcMap['heart-loop.mp4'];
-      bouquetVideo.src = blobSrcMap['bouquet-loop.mp4'];
-      pandaVideo.src = blobSrcMap['panda-loop.mp4'];
       video.load();
-      if (!IS_MOBILE_VIEW) loopVideo.load();
+      if (!IS_MOBILE_VIEW) {
+        loopVideo.src = blobSrcMap['roses-loop.mp4'];
+        loopVideo.load();
+      }
 
       const videoReady = new Promise((resolve) => {
         if (video.readyState >= 2) {
@@ -4859,27 +5012,53 @@
       if (IS_MOBILE_VIEW) {
         await videoReady;
         await extractCachePromise(startLoopFrameExtraction, 'loop');
+        if (loopFrameCache.ready) {
+          releaseVideoElement(loopVideo);
+          revokeBlobFor('roses-loop.mp4');
+        } else {
+          loopVideo.src = blobSrcMap['roses-loop.mp4'];
+          loopVideo.load();
+        }
+        await sleepMs(70);
+
         await extractCachePromise((done, prog) => startFrameExtraction(blobSrcMap['envelope-open.mp4'], 'open', done, prog), 'open');
+        if (frameCaches.open.ready) revokeBlobFor('envelope-open.mp4');
+        await sleepMs(70);
+
         await extractCachePromise((done, prog) => startFrameExtraction(blobSrcMap['envelope-slide.mp4'], 'slide', done, prog), 'slide');
+        if (frameCaches.slide.ready) revokeBlobFor('envelope-slide.mp4');
+        await sleepMs(70);
+
         await extractCachePromise(startHeartFrameExtraction, 'heart');
+        if (heartFrameCache.ready) revokeBlobFor('heart-loop.mp4');
+        await sleepMs(70);
+
         await extractCachePromise(startBouquetFrameExtraction, 'bouquet');
+        if (bouquetFrameCache.ready) revokeBlobFor('bouquet-loop.mp4');
+        await sleepMs(70);
+
         await extractCachePromise(startPandaFrameExtraction, 'panda');
-        // Solo precarga respaldo de <video> si algún caché en RAM no quedó listo (evita saturar MediaCodec en Android)
-        if (!frameCaches.open.ready) envelopeOpenVideo.load();
-        if (!frameCaches.slide.ready) envelopeSlideVideo.load();
-        if (!heartFrameCache.ready) heartVideo.load();
-        if (!bouquetFrameCache.ready) bouquetVideo.load();
-        if (!pandaFrameCache.ready) pandaVideo.load();
+        if (pandaFrameCache.ready) revokeBlobFor('panda-loop.mp4');
       } else {
         await Promise.all([
           videoReady,
           Promise.all([
             extractCachePromise((done, prog) => startFrameExtraction(blobSrcMap['envelope-open.mp4'], 'open', done, prog), 'open'),
             extractCachePromise((done, prog) => startFrameExtraction(blobSrcMap['envelope-slide.mp4'], 'slide', done, prog), 'slide'),
-          ]).then(() => Promise.all([
-            extractCachePromise(startHeartFrameExtraction, 'heart'),
-            extractCachePromise(startBouquetFrameExtraction, 'bouquet'),
-          ])).then(() => extractCachePromise(startPandaFrameExtraction, 'panda')),
+          ]).then(() => {
+            if (frameCaches.open.ready) revokeBlobFor('envelope-open.mp4');
+            if (frameCaches.slide.ready) revokeBlobFor('envelope-slide.mp4');
+            return Promise.all([
+              extractCachePromise(startHeartFrameExtraction, 'heart'),
+              extractCachePromise(startBouquetFrameExtraction, 'bouquet'),
+            ]);
+          }).then(() => {
+            if (heartFrameCache.ready) revokeBlobFor('heart-loop.mp4');
+            if (bouquetFrameCache.ready) revokeBlobFor('bouquet-loop.mp4');
+            return extractCachePromise(startPandaFrameExtraction, 'panda');
+          }).then(() => {
+            if (pandaFrameCache.ready) revokeBlobFor('panda-loop.mp4');
+          }),
         ]);
       }
 

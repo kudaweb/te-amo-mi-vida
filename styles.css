@@ -610,8 +610,6 @@ body {
 .dedication-word {
   display: inline-block;
   opacity: 0;
-  filter: blur(12px);
-  will-change: transform, opacity, filter;
 }
 
 .dedication-line:last-child {
